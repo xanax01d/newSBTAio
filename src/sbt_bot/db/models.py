@@ -77,6 +77,7 @@ class ScheduleEntry(Base):
 
     time_range: Mapped[str] = mapped_column(String(32), nullable=False)
     subject: Mapped[str] = mapped_column(Text, nullable=False)
+    lesson_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     auditorium: Mapped[str | None] = mapped_column(String(64), nullable=True)
     teacher: Mapped[str | None] = mapped_column(String(128), nullable=True)
 

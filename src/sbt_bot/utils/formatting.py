@@ -5,6 +5,14 @@ from html import escape
 from sbt_bot.db.models import ScheduleEntry
 from sbt_bot.utils.week import DAYS_ACCUSATIVE, DAYS_OF_WEEK, LESSON_TIMES
 
+_BADGES = {"ЛК": "🟢 ЛК", "ПЗ": "🔵 ПЗ", "ЛР": "🟣 ЛР", "Ф": "🟡 Ф", "ЛК/ПЗ": "⚪️ ЛК/ПЗ"}
+
+
+def _format_subject(entry: ScheduleEntry) -> str:
+    subject = escape(entry.subject)
+    badge = _BADGES.get(entry.lesson_type or "")
+    return f"{badge} {subject}" if badge else subject
+
 
 def _format_lesson_group(entries: Sequence[ScheduleEntry]) -> str:
     first = entries[0]
@@ -12,14 +20,14 @@ def _format_lesson_group(entries: Sequence[ScheduleEntry]) -> str:
     header = f"<b><i>{first.lesson_number} пара ({escape(time_str)})</i></b>"
 
     if len(entries) == 1 and entries[0].subgroup == 0:
-        body = escape(entries[0].subject)
+        body = _format_subject(entries[0])
         extra = _format_extra(entries[0])
         return f"{header}\n{body}{extra}"
 
     parts = []
     for entry in entries:
         prefix = f"{entry.subgroup} п/г: " if entry.subgroup else ""
-        parts.append(f"{prefix}{escape(entry.subject)}{_format_extra(entry)}")
+        parts.append(f"{prefix}{_format_subject(entry)}{_format_extra(entry)}")
     return f"{header}\n" + "\n".join(parts)
 
 
@@ -95,11 +103,11 @@ def format_week_schedule(
             slot_entries = by_lesson[num]
             time_str = slot_entries[0].time_range or LESSON_TIMES.get(num, "")
             if len(slot_entries) == 1 and slot_entries[0].subgroup == 0:
-                text = f"{escape(slot_entries[0].subject)}{_format_extra(slot_entries[0])}"
+                text = f"{_format_subject(slot_entries[0])}{_format_extra(slot_entries[0])}"
             else:
                 text = " | ".join(
                     f"{f'{e.subgroup}п/г: ' if e.subgroup else ''}"
-                    f"{escape(e.subject)}{_format_extra(e)}"
+                    f"{_format_subject(e)}{_format_extra(e)}"
                     for e in slot_entries
                 )
             lesson_lines.append(f"• <b>{num} пара</b> ({escape(time_str)}): {text}")

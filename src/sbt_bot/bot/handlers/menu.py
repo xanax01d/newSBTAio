@@ -4,7 +4,7 @@ from html import escape
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, FSInputFile, InputMediaPhoto
+from aiogram.types import CallbackQuery, FSInputFile, InputMediaPhoto, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sbt_bot.bot.callbacks import MenuCB, QuickCB
@@ -195,6 +195,7 @@ async def on_show_day_schedule(
                 stage=callback_data.stage,
                 course=callback_data.course,
                 group=group_name,
+                current_week=week_num,
                 current_day=callback_data.day,
             ),
         )
@@ -247,6 +248,7 @@ async def on_quick_day(
                 stage=user.selected_stage or "ВО",
                 course=user.selected_course or 1,
                 group=user.selected_group,
+                current_week=week_num,
                 current_day=day_idx,
             ),
         )
@@ -260,31 +262,42 @@ async def on_quick_week(
     session: AsyncSession,
     settings: Settings,
 ) -> None:
-    if call.message is None:
+    await on_show_week_schedule(call, MenuCB(level=5), session, settings)
+
+
+@router.callback_query(MenuCB.filter(F.level == 5))
+async def on_show_week_schedule(
+    call: CallbackQuery,
+    callback_data: MenuCB,
+    session: AsyncSession,
+    settings: Settings,
+) -> None:
+    message = call.message
+    if not isinstance(message, Message):
         return
 
-    user = await UserRepository(session).get(call.from_user.id)
-    if user is None or not user.selected_group:
-        await call.answer("Сначала выберите группу.", show_alert=True)
-        return
+    group_name = callback_data.group
+    stage = callback_data.stage
+    course = callback_data.course
+    if not group_name:
+        user = await UserRepository(session).get(call.from_user.id)
+        if user is None or not user.selected_group:
+            await call.answer("Сначала выберите группу.", show_alert=True)
+            return
+        group_name = user.selected_group
+        stage = user.selected_stage or "ВО"
+        course = user.selected_course or 1
 
-    week_num = get_current_week(tz_name=settings.timezone)
+    week_num = callback_data.week or get_current_week(tz_name=settings.timezone)
     entries = await ScheduleRepository(session).get_week_schedule(
-        group_name=user.selected_group,
+        group_name=group_name,
         week_number=week_num,
     )
-    text = format_week_schedule(
-        entries,
-        week_number=week_num,
-        group_name=user.selected_group,
-    )
-
-    await call.message.answer(
-        text=text,
-        reply_markup=schedule_week_keyboard(
-            stage=user.selected_stage or "ВО",
-            course=user.selected_course or 1,
-            group=user.selected_group,
-        ),
-    )
+    text = format_week_schedule(entries, week_number=week_num, group_name=group_name)
+    markup = schedule_week_keyboard(stage, course, group_name, current_week=week_num)
+    if message.text:
+        with suppress(TelegramBadRequest):
+            await message.edit_text(text, reply_markup=markup)
+    else:
+        await message.answer(text, reply_markup=markup)
     await call.answer()

@@ -3,26 +3,28 @@ from datetime import datetime
 from sbt_bot.utils.week import get_current_week, resolve_day_and_week
 
 
-def test_first_week_starting_august_1() -> None:
-    # 2025-08-01 is Friday
-    assert get_current_week(datetime(2025, 8, 1, 10, 0)) == 1
-    assert get_current_week(datetime(2025, 8, 3, 23, 0)) == 1
+def test_week_containing_september_1() -> None:
+    assert get_current_week(datetime(2026, 8, 30)) == 4
+    assert get_current_week(datetime(2026, 8, 31)) == 1
+    assert get_current_week(datetime(2026, 9, 1)) == 1
+    assert get_current_week(datetime(2026, 9, 6, 23, 59)) == 1
+
+
+def test_september_1_on_sunday() -> None:
+    assert get_current_week(datetime(2024, 9, 1)) == 1
+    assert get_current_week(datetime(2024, 9, 2)) == 1
+    assert get_current_week(datetime(2024, 9, 9)) == 2
 
 
 def test_four_week_cycle_wraps() -> None:
-    # 2025-08-04 is Monday of week 2
-    assert get_current_week(datetime(2025, 8, 4, 9, 0)) == 2
-    assert get_current_week(datetime(2025, 8, 11, 9, 0)) == 3
-    assert get_current_week(datetime(2025, 8, 18, 9, 0)) == 4
-    assert get_current_week(datetime(2025, 8, 25, 9, 0)) == 1
+    assert get_current_week(datetime(2026, 9, 7)) == 2
+    assert get_current_week(datetime(2026, 9, 14)) == 3
+    assert get_current_week(datetime(2026, 9, 21)) == 4
+    assert get_current_week(datetime(2026, 9, 28)) == 1
 
 
 def test_resolve_day_shifts_sunday_to_monday() -> None:
-    # 2025-08-10 is Sunday (end of week 2), Monday 2025-08-11 is week 3
-    day_idx, week_num, shifted = resolve_day_and_week(
-        offset_days=0,
-        dt=datetime(2025, 8, 10, 12, 0),
-    )
-    assert shifted is True
-    assert day_idx == 0
-    assert week_num == 3
+    sunday = datetime(2026, 12, 20, 12, 0)
+    assert get_current_week(sunday) == 4
+    assert get_current_week(datetime(2026, 12, 21)) == 1
+    assert resolve_day_and_week(dt=sunday) == (0, 1, True)

@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sbt_bot.db.models import Report, ScheduleEntry, StudyGroup, User
@@ -22,6 +22,7 @@ class ParsedLessonDTO:
     subject: str
     auditorium: str | None = None
     teacher: str | None = None
+    lesson_type: str | None = None
 
 
 class UserRepository:
@@ -170,6 +171,15 @@ class ScheduleRepository:
         rows = await self.session.scalars(stmt)
         return list(rows)
 
+    async def count_schedule_stats(self) -> tuple[int, int]:
+        groups = select(func.count()).select_from(StudyGroup).where(StudyGroup.is_active.is_(True))
+        entries = select(func.count()).select_from(ScheduleEntry)
+        result = await self.session.execute(
+            select(groups.scalar_subquery(), entries.scalar_subquery())
+        )
+        group_count, entry_count = result.one()
+        return group_count, entry_count
+
     async def replace_schedule_entries(
         self,
         lessons: Sequence[ParsedLessonDTO],
@@ -229,6 +239,7 @@ class ScheduleRepository:
                 subgroup=item.subgroup,
                 time_range=item.time_range,
                 subject=item.subject,
+                lesson_type=item.lesson_type,
                 auditorium=item.auditorium,
                 teacher=item.teacher,
             )

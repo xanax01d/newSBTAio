@@ -13,7 +13,7 @@ from sbt_bot.bot.middlewares import BanCheckMiddleware, DbSessionMiddleware
 from sbt_bot.config import Settings, load_settings
 from sbt_bot.db import create_engine_and_sessionmaker
 from sbt_bot.logging_setup import setup_logging
-from sbt_bot.parser import BsacPdfScheduleSource, ScheduleSyncService
+from sbt_bot.parser import BsacPdfScheduleSource, BsacXlsScheduleSource, ScheduleSyncService
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +33,10 @@ async def run_bot(settings: Settings) -> None:
     dp.update.middleware(DbSessionMiddleware(session_factory, settings))
     dp.update.middleware(BanCheckMiddleware())
 
-    pdf_source = BsacPdfScheduleSource(
-        stage_urls={
-            "ВО Дневное": settings.bsac_vo_url,
-            "ВО Заочное": settings.bsac_vo_zo_url,
-            "ССО Дневное": settings.bsac_sso_url,
-            "ССО Заочное": settings.bsac_sso_zo_url,
-        }
-    )
+    pdf_source = BsacPdfScheduleSource(stage_urls={"ВО Дневное": settings.bsac_vo_url})
+    xls_source = BsacXlsScheduleSource(stage_urls={"ССО Дневное": settings.bsac_sso_url})
     sync_service = ScheduleSyncService(
-        sources=[pdf_source],
+        sources=[pdf_source, xls_source],
         session_factory=session_factory,
     )
     dp["sync_service"] = sync_service

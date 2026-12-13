@@ -1,6 +1,20 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
 from sbt_bot.db import Base, ScheduleRepository, UserRepository, create_engine_and_sessionmaker
 from sbt_bot.db.repositories import ParsedLessonDTO
-from sbt_bot.parser.bsac_pdf import _parse_table, normalize_group_name
+from sbt_bot.parser.bsac_pdf import (
+    BsacPdfScheduleSource,
+    _detect_day_index,
+    _parse_table,
+    normalize_group_name,
+    parse_lesson_details,
+)
+from sbt_bot.parser.bsac_xls import BsacXlsScheduleSource, parse_xls_bytes
+from sbt_bot.parser.service import ScheduleSyncService
+from sbt_bot.utils.week import DAYS_OF_WEEK
 
 
 def test_normalize_group_name() -> None:
@@ -24,6 +38,21 @@ def test_parse_table_extracts_lessons() -> None:
     assert lessons[0].subject == "Математика (л)"
     assert lessons[1].group_name == "АП-391"
     assert lessons[1].lesson_number == 2
+
+
+def test_parse_table_infers_missing_wednesday_and_saturday() -> None:
+    table = [
+        ["День", "Время", "Пара", "СИ-391"],
+        ["Вторник", None, "5", "История"],
+        [None, "8:00-9:40", "1", "Математика"],
+        [None, None, None, "Физика"],
+        ["Пятница", None, "4", "Химия"],
+        [None, "8:00-9:40", "1", "Информатика"],
+    ]
+    lessons = _parse_table(table, stage="ССО", course=1, week_number=1)
+    assert [(lesson.day_of_week, lesson.lesson_number) for lesson in lessons] == [
+        (1, 5), (2, 1), (2, 1), (4, 4), (5, 1)
+    ]
 
 
 async def test_repositories_roundtrip() -> None:
@@ -53,9 +82,11 @@ async def test_repositories_roundtrip() -> None:
                     subgroup=0,
                     time_range="8:00 - 9:40",
                     subject="Математика",
+                    lesson_type="ЛК",
                 )
             ]
         )
+        assert await sched_repo.count_schedule_stats() == (1, 1)
         assert groups_cnt == 1
         assert entries_cnt == 1
         assert await sched_repo.list_stages() == ["ВО"]
@@ -65,6 +96,170 @@ async def test_repositories_roundtrip() -> None:
             group_name="СИ-391", week_number=1, day_of_week=0
         )
         assert len(day_entries) == 1
+        assert day_entries[0].lesson_type == "ЛК"
         assert day_entries[0].subject == "Математика"
 
     await engine.dispose()
+
+
+def test_vertical_days_and_groups() -> None:
+    for index, name in enumerate(DAYS_OF_WEEK):
+        assert _detect_day_index("\n".join(name[::-1])) == index
+        assert _detect_day_index(name) == index
+    assert normalize_group_name("МЦ691") == "МЦ691"
+    assert normalize_group_name("ТК 611") == "ТК-611"
+
+
+def test_pdf_combined_weeks_and_slots() -> None:
+    rows = [
+        ["\n".join("Понедельник"[::-1]), None, None, "МЦ691", None, "СИ641", None],
+        [None, "8:00-\n9:40", "1", "1,3 А", "2,4 Б", "История", None],
+        [None, None, None, "1 В", None, None, None],
+        [None, None, None, "3 Г", None, None, None],
+        [None, "9:55-11:35", "2", "Д", "Д", None, None],
+        ["к\nи\nн\nр\nо\nт\nВ", None, "1", "1 Е", None, None, None],
+    ]
+    lessons = _parse_table(rows, stage="ВО", course=1)
+    assert len(lessons) == 15
+    assert [(x.subject, x.subgroup, x.week_number) for x in lessons[:4]] == [
+        ("А", 1, 1), ("А", 1, 3), ("Б", 2, 2), ("Б", 2, 4)
+    ]
+    assert [x.week_number for x in lessons[4:8]] == [1, 2, 3, 4]
+    assert all(x.group_name == "СИ641" and x.subgroup == 0 for x in lessons[4:8])
+    assert all(x.lesson_number == 1 and x.time_range == "8:00 - 9:40" for x in lessons[:10])
+    assert all(x.lesson_number == 2 and x.subgroup == 0 for x in lessons[10:14])
+    assert lessons[-1].day_of_week == 1
+
+
+def test_xls_merged_schedule() -> None:
+    rows = [
+        ["2 курс", "", "", "", "", ""],
+        ["День", "Пара", "Время", "ТК 611", "", ""],
+        ["Среда", 1.0, "8:00-9:40", "1,3 Физика", "", 402.0],
+        ["", "", "", "2,4 Химия", "", ""],
+        ["", 2.0, "", "История", "", "212а"],
+    ]
+    with patch("sbt_bot.parser.bsac_xls.xlrd.open_workbook") as open_book:
+        book = open_book.return_value.__enter__.return_value
+        sheet = book.sheet_by_index(0)
+        book.sheets.return_value = [sheet]
+        sheet.nrows = len(rows)
+        sheet.ncols = 6
+        sheet.row_values.side_effect = rows
+        sheet.merged_cells = [
+            (1, 2, 3, 6), (2, 5, 0, 1), (2, 4, 1, 2), (2, 4, 5, 6), (2, 3, 3, 5)
+        ]
+        lessons = parse_xls_bytes(b"fixture", stage="ССО")
+        open_book.assert_called_once_with(file_contents=b"fixture", formatting_info=True)
+    assert len(lessons) == 8
+    assert all(x.course == 2 and x.day_of_week == 2 and x.group_name == "ТК-611" for x in lessons)
+    assert [x.week_number for x in lessons[:4]] == [1, 3, 2, 4]
+    assert lessons[2].subject == "Химия"
+    assert all(x.teacher is None for x in lessons)
+    assert all(x.auditorium == "402" and x.lesson_number == 1 for x in lessons[:4])
+    assert all(x.auditorium == "212а" and x.lesson_number == 2 for x in lessons[4:])
+
+
+async def test_schedule_links() -> None:
+    html = """
+    <a href="/files/SSO%202%20kurs%20(2026-2027).xls">Schedule</a>
+    <a href="/files/SSO%202%20kurs%20(2026-2027).xls">Duplicate</a>
+    <a href="other.xlsx">Other</a>
+    <a href="Curs3-sso.pdf">Course</a><a href="Fori-1.pdf">Skip</a>
+    """
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport) as client:
+        xls = BsacXlsScheduleSource(stage_urls={})
+        pdf = BsacPdfScheduleSource(stage_urls={})
+        links = await xls.discover_links(client, "http://bsac.by/tasks/sso/do", "ССО")
+        assert len(links) == 1
+        assert links[0].url == "http://bsac.by/files/SSO%202%20kurs%20(2026-2027).xls"
+        assert links[0].course_hint == 2
+        links = await pdf.discover_links(client, "http://bsac.by/tasks/vo/do", "ВО")
+        assert len(links) == 1 and links[0].course_hint == 3
+
+
+def test_xls_subject_and_teacher_rows() -> None:
+    rows = [
+        ["1 курс", "", "", "", "", ""],
+        ["День", "Пара", "Время", "ТК 611", "", ""],
+        ["Среда", 1, "", "БЕЛОРУССКАЯ ЛИТЕРАТУРА", "", 402],
+        [""] * 6,
+        [""] * 6,
+        ["", "", "", "Романовская Н.Е.", "", ""],
+        ["", 2, "", "1,3 ИНОСТРАННЫЙ ЯЗЫК", "", 301],
+        ["", "", "", "Иванова С.Т, Филоменко О.В.", "", ""],
+        ["", "", "", "2,4 ФИЗИКА", "", 302],
+        ["", "", "", "Мозоляко Г.И.", "", ""],
+    ]
+    with patch("sbt_bot.parser.bsac_xls.xlrd.open_workbook") as open_book:
+        book = open_book.return_value.__enter__.return_value
+        sheet = book.sheet_by_index(0)
+        book.sheets.return_value = [sheet]
+        sheet.nrows = len(rows)
+        sheet.ncols = 6
+        sheet.row_values.side_effect = rows
+        sheet.merged_cells = [
+            (1, 2, 3, 6), (2, 10, 0, 1), (2, 6, 1, 2), (6, 10, 1, 2), (2, 5, 3, 5)
+        ]
+        lessons = parse_xls_bytes(b"fixture", stage="ССО")
+
+    assert len(lessons) == 8
+    for lesson in lessons:
+        if lesson.lesson_number == 1:
+            expected = ("БЕЛОРУССКАЯ ЛИТЕРАТУРА", "Романовская Н.Е.", "402")
+        elif lesson.week_number in (1, 3):
+            expected = ("ИНОСТРАННЫЙ ЯЗЫК", "Иванова С.Т, Филоменко О.В.", "301")
+        else:
+            expected = ("ФИЗИКА", "Мозоляко Г.И.", "302")
+        assert (lesson.subject, lesson.teacher, lesson.auditorium) == expected
+    assert {(x.lesson_number, x.week_number) for x in lessons} == {
+        (number, week) for number in (1, 2) for week in range(1, 5)
+    }
+
+
+@pytest.mark.parametrize(
+    ("code", "teacher", "room"),
+    [
+        ("лк", "Овсеец М.И.", "212"),
+        ("ПЗ", "Куделя И.Л.", "312/214"),
+        ("ЛР", "Швец Г.Г./ Мышелова Н.И.", "к.2"),
+        ("лк/пз", "Иванова С.Т, Филоменко О.В.", "212а"),
+        ("ф", "Куделя И.Л.", "с/з"),
+    ],
+)
+def test_parse_lesson_details_pdf(code: str, teacher: str, room: str) -> None:
+    raw = f"Физика (курс 1) ({code}), {teacher}, {room}"
+    assert parse_lesson_details(raw) == ("Физика (курс 1)", code.upper(), teacher, room)
+
+
+def test_parse_lesson_details_xls() -> None:
+    assert parse_lesson_details(
+        "Физика (пз)", auditorium="301", teacher="Куделя И.Л."
+    ) == ("Физика", "ПЗ", "Куделя И.Л.", "301")
+
+
+@pytest.mark.parametrize(
+    ("stats", "abort"), [((1, 3), True), ((3, 3), True), ((2, 2), False)]
+)
+async def test_sync_drop_guard(stats: tuple[int, int], abort: bool) -> None:
+    lessons = _parse_table(
+        [["День", "Пара", "СИ-391"], ["Среда", "1", "Физика"]],
+        stage="ВО", course=1, week_number=1,
+    )
+    if stats == (3, 3):
+        lessons *= 2
+    source = MagicMock()
+    source.fetch_lessons = AsyncMock(return_value=lessons)
+    service = ScheduleSyncService(sources=[source], session_factory=MagicMock())
+    with patch("sbt_bot.parser.service.ScheduleRepository", autospec=True) as repository:
+        repo = repository.return_value
+        repo.count_schedule_stats.return_value = stats
+        repo.replace_schedule_entries.return_value = (1, 1)
+        result = await service.sync_all()
+        if abort:
+            assert result == (0, 0)
+            repo.replace_schedule_entries.assert_not_awaited()
+        else:
+            assert result == (1, 1)
+            repo.replace_schedule_entries.assert_awaited_once_with(lessons)

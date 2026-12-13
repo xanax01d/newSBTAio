@@ -32,12 +32,25 @@ class ScheduleSyncService:
             except Exception:
                 logger.exception("Schedule source %s failed", source.name)
 
-        if not collected:
-            logger.warning("No lessons collected from any source; keeping existing DB schedule")
-            return 0, 0
-
         async with self.session_factory() as session:
             repo = ScheduleRepository(session)
+            existing_groups, existing_entries = await repo.count_schedule_stats()
+            new_groups = len({item.group_name for item in collected})
+            if existing_entries > 0 and (
+                len(collected) < existing_entries * 0.5 or new_groups < existing_groups * 0.5
+            ):
+                logger.error(
+                    "Skipping schedule replacement: groups %d -> %d, entries %d -> %d",
+                    existing_groups,
+                    new_groups,
+                    existing_entries,
+                    len(collected),
+                )
+                return 0, 0
+            if not collected:
+                logger.warning("No lessons collected from any source")
+                return 0, 0
+
             groups_count, entries_count = await repo.replace_schedule_entries(collected)
             logger.info(
                 "Schedule sync complete: %d groups, %d entries saved",

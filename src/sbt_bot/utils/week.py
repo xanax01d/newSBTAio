@@ -34,35 +34,30 @@ def get_current_week(
     *,
     tz_name: str = "Europe/Minsk",
 ) -> int:
-    """Calculate the current academic week number (1..4) starting from August 1."""
+    """Calculate the current academic week number (1..4) starting from September 1."""
     if dt is None:
         now = datetime.now(ZoneInfo(tz_name)).replace(tzinfo=None)
     else:
         now = dt.replace(tzinfo=None)
 
-    start_year = now.year if now.month >= 8 else now.year - 1
-    first_day = datetime(start_year, 8, 1)
+    start_year = now.year if now.month >= 9 else now.year - 1
+    first_day = datetime(start_year, 9, 1)
+
+    # Late August can already belong to the week containing September 1.
+    if now.month == 8:
+        september = datetime(now.year, 9, 1)
+        if now >= september - timedelta(days=september.weekday()):
+            return 1
 
     if first_day.weekday() == 6:
-        if now.month == 8 and now.day == 1:
+        # A Sunday opening shares week 1 with the following Monday.
+        if now.date() == first_day.date():
             return 1
-        start_week = first_day - timedelta(days=2)
-        end_week = (first_day + timedelta(days=5)).replace(
-            hour=23, minute=59, second=59, microsecond=999999
-        )
+        start_week = first_day + timedelta(days=1)
     else:
-        weekday = first_day.weekday()
-        start_week = first_day - timedelta(days=weekday)
-        end_week = (first_day + timedelta(days=6 - weekday)).replace(
-            hour=23, minute=59, second=59, microsecond=999999
-        )
+        start_week = first_day - timedelta(days=first_day.weekday())
 
-    week = 1
-    while not (start_week <= now <= end_week):
-        start_week += timedelta(weeks=1)
-        end_week += timedelta(weeks=1)
-        week = 1 if week == 4 else week + 1
-    return week
+    return (now - start_week).days // 7 % 4 + 1
 
 
 def resolve_day_and_week(

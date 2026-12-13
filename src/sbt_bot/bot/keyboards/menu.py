@@ -97,24 +97,39 @@ def day_keyboard(stage: str, course: int, group: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def _add_week_buttons(
+    builder: InlineKeyboardBuilder, target: MenuCB, current_week: int
+) -> None:
+    for week in range(1, 5):
+        builder.button(
+            text=f"[{week} нед]" if week == current_week else f"{week} нед",
+            callback_data=target.model_copy(update={"week": week}),
+        )
+
+
 def schedule_day_keyboard(
     *,
     stage: str,
     course: int,
     group: str,
     current_day: int,
+    current_week: int = 1,
 ) -> InlineKeyboardMarkup:
     """Build level 4 keyboard (day switcher + week + report + back)."""
     builder = InlineKeyboardBuilder()
+    target = MenuCB(
+        level=4, stage=stage, course=course, group=group, day=current_day, week=current_week
+    )
     for idx, short in enumerate(_DAY_SHORT):
-        label = f"• {short} •" if idx == current_day else short
         builder.button(
-            text=label,
-            callback_data=MenuCB(
-                level=4, stage=stage, course=course, group=group, day=idx
-            ),
+            text=f"[{short}]" if idx == current_day else short,
+            callback_data=target.model_copy(update={"day": idx}),
         )
-    builder.button(text="📆 Вся неделя", callback_data=QuickCB(action="week"))
+    _add_week_buttons(builder, target, current_week)
+    builder.button(
+        text="📆 Вся неделя",
+        callback_data=MenuCB(level=5, stage=stage, course=course, group=group, week=current_week),
+    )
     builder.button(
         text="⚠️ Ошибка в расписании",
         callback_data=ReportCB(
@@ -129,18 +144,22 @@ def schedule_day_keyboard(
         text="⬅️ Назад",
         callback_data=MenuCB(level=3, stage=stage, course=course, group=group),
     )
-    builder.adjust(6, 1, 1, 1)
+    builder.adjust(6, 4, 1, 1, 1)
     return builder.as_markup()
 
 
-def schedule_week_keyboard(stage: str, course: int, group: str) -> InlineKeyboardMarkup:
+def schedule_week_keyboard(
+    stage: str, course: int, group: str, *, current_week: int = 1
+) -> InlineKeyboardMarkup:
     """Build keyboard for full-week view."""
     builder = InlineKeyboardBuilder()
+    target = MenuCB(level=5, stage=stage, course=course, group=group)
+    _add_week_buttons(builder, target, current_week)
     builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
     builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
     builder.button(
         text="⬅️ К выбору дня",
         callback_data=MenuCB(level=3, stage=stage, course=course, group=group),
     )
-    builder.adjust(2, 1)
+    builder.adjust(4, 2, 1)
     return builder.as_markup()
