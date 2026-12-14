@@ -1,26 +1,36 @@
 from contextlib import suppress
+from datetime import datetime, timedelta
 from html import escape
+from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, FSInputFile, InputMediaPhoto, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, FSInputFile, InputMediaPhoto, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sbt_bot.bot.callbacks import MenuCB, QuickCB
+from sbt_bot.bot.callbacks import MenuCB, QuickCB, SettingsCB
 from sbt_bot.bot.keyboards import (
     course_keyboard,
     day_keyboard,
     group_keyboard,
     schedule_day_keyboard,
     schedule_week_keyboard,
+    settings_keyboard,
     stage_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
 from sbt_bot.db.repositories import ScheduleRepository, UserRepository
 from sbt_bot.utils.formatting import format_day_schedule, format_week_schedule
-from sbt_bot.utils.week import get_current_week, resolve_day_and_week
+from sbt_bot.utils.ical import build_week_ics
+from sbt_bot.utils.week import (
+    format_russian_date,
+    get_current_lesson_status,
+    get_current_week,
+    get_week_monday,
+    resolve_day_and_week,
+)
 
 router = Router(name="menu")
 
@@ -164,8 +174,8 @@ async def on_show_day_schedule(
     sched_repo = ScheduleRepository(session)
 
     group_name = callback_data.group
+    user = await user_repo.get(call.from_user.id)
     if not group_name:
-        user = await user_repo.get(call.from_user.id)
         group_name = user.selected_group if user and user.selected_group else ""
 
     if not group_name:
@@ -174,6 +184,7 @@ async def on_show_day_schedule(
 
     week_num = callback_data.week or get_current_week(tz_name=settings.timezone)
     entries = await sched_repo.get_day_schedule(
+        subgroup=user.selected_subgroup if user else 0,
         group_name=group_name,
         week_number=week_num,
         day_of_week=callback_data.day,
@@ -220,12 +231,16 @@ async def on_quick_day(
         return
 
     offset = 1 if callback_data.action == "tomorrow" else 0
+    now = datetime.now(ZoneInfo(settings.timezone))
     day_idx, week_num, shifted = resolve_day_and_week(
-        offset_days=offset, tz_name=settings.timezone
+        offset_days=offset, dt=now, tz_name=settings.timezone
     )
     note = "Воскресенье — показано расписание на понедельник." if shifted else None
+    if offset == 0 and not shifted:
+        note = get_current_lesson_status(now, tz_name=settings.timezone)
 
     entries = await ScheduleRepository(session).get_day_schedule(
+        subgroup=user.selected_subgroup,
         group_name=user.selected_group,
         week_number=week_num,
         day_of_week=day_idx,
@@ -236,6 +251,7 @@ async def on_quick_day(
         week_number=week_num,
         group_name=user.selected_group,
         note=note,
+        date_label=format_russian_date(now + timedelta(days=offset + int(shifted))),
     )
 
     with suppress(TelegramBadRequest):
@@ -279,8 +295,8 @@ async def on_show_week_schedule(
     group_name = callback_data.group
     stage = callback_data.stage
     course = callback_data.course
+    user = await UserRepository(session).get(call.from_user.id)
     if not group_name:
-        user = await UserRepository(session).get(call.from_user.id)
         if user is None or not user.selected_group:
             await call.answer("Сначала выберите группу.", show_alert=True)
             return
@@ -290,6 +306,7 @@ async def on_show_week_schedule(
 
     week_num = callback_data.week or get_current_week(tz_name=settings.timezone)
     entries = await ScheduleRepository(session).get_week_schedule(
+        subgroup=user.selected_subgroup if user else 0,
         group_name=group_name,
         week_number=week_num,
     )
@@ -301,3 +318,64 @@ async def on_show_week_schedule(
     else:
         await message.answer(text, reply_markup=markup)
     await call.answer()
+
+
+@router.callback_query(SettingsCB.filter(F.action == "open"))
+@router.callback_query(SettingsCB.filter(F.action == "subgroup"))
+async def on_settings(
+    call: CallbackQuery, callback_data: SettingsCB, session: AsyncSession
+) -> None:
+    repo = UserRepository(session)
+    user = await repo.get(call.from_user.id)
+    if user is None or not isinstance(call.message, Message):
+        await call.answer("Сначала выполните /start.", show_alert=True)
+        return
+    if callback_data.action == "subgroup":
+        if callback_data.subgroup not in (0, 1, 2):
+            await call.answer("Неизвестная подгруппа.", show_alert=True)
+            return
+        if callback_data.subgroup != user.selected_subgroup:
+            await repo.set_subgroup(user.id, callback_data.subgroup)
+            await call.message.edit_reply_markup(
+                reply_markup=settings_keyboard(callback_data.subgroup)
+            )
+    else:
+        await call.message.edit_caption(
+            caption="⚙️ Выберите подгруппу:",
+            reply_markup=settings_keyboard(user.selected_subgroup),
+        )
+    await call.answer()
+
+
+@router.callback_query(QuickCB.filter(F.action == "close"))
+async def on_close(call: CallbackQuery) -> None:
+    if isinstance(call.message, Message):
+        with suppress(TelegramBadRequest):
+            await call.message.delete()
+    await call.answer()
+
+
+@router.callback_query(MenuCB.filter(F.level == 6))
+async def on_export_week_ics(
+    call: CallbackQuery,
+    callback_data: MenuCB,
+    session: AsyncSession,
+    settings: Settings,
+) -> None:
+    if not isinstance(call.message, Message):
+        return
+    user = await UserRepository(session).get(call.from_user.id)
+    group = callback_data.group
+    week = callback_data.week
+    entries = await ScheduleRepository(session).get_week_schedule(
+        group_name=group, week_number=week, subgroup=user.selected_subgroup if user else 0
+    )
+    if not entries:
+        await call.answer("На эту неделю пар не найдено.", show_alert=True)
+        return
+    await call.answer()
+    monday = get_week_monday(week, tz_name=settings.timezone)
+    data = build_week_ics(entries, group_name=group, week_number=week, week_monday=monday)
+    await call.message.answer_document(
+        BufferedInputFile(data, filename=f"{group}-{monday:%Y-%m-%d}.ics")
+    )

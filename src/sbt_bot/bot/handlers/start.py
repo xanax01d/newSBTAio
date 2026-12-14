@@ -1,7 +1,9 @@
+from datetime import datetime, timedelta
 from html import escape
+from zoneinfo import ZoneInfo
 
 from aiogram import Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import FSInputFile, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,14 +11,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sbt_bot.bot.keyboards import (
     schedule_day_keyboard,
     schedule_week_keyboard,
+    settings_keyboard,
     stage_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
 from sbt_bot.db.repositories import ScheduleRepository, UserRepository
 from sbt_bot.parser.service import ScheduleSyncService
-from sbt_bot.utils.formatting import format_day_schedule, format_week_schedule
-from sbt_bot.utils.week import get_current_week, resolve_day_and_week
+from sbt_bot.utils.formatting import (
+    format_day_schedule,
+    format_teacher_schedule,
+    format_week_schedule,
+)
+from sbt_bot.utils.week import (
+    format_russian_date,
+    get_current_lesson_status,
+    get_current_week,
+    resolve_day_and_week,
+)
 
 router = Router(name="start")
 
@@ -72,12 +84,16 @@ async def cmd_quick_day(
         return
 
     offset = 1 if (message.text or "").startswith("/tomorrow") else 0
+    now = datetime.now(ZoneInfo(settings.timezone))
     day_idx, week_num, shifted = resolve_day_and_week(
-        offset_days=offset, tz_name=settings.timezone
+        offset_days=offset, dt=now, tz_name=settings.timezone
     )
     note = "Воскресенье — показано расписание на понедельник." if shifted else None
+    if offset == 0 and not shifted:
+        note = get_current_lesson_status(now, tz_name=settings.timezone)
 
     entries = await ScheduleRepository(session).get_day_schedule(
+        subgroup=user.selected_subgroup,
         group_name=user.selected_group,
         week_number=week_num,
         day_of_week=day_idx,
@@ -88,6 +104,7 @@ async def cmd_quick_day(
         week_number=week_num,
         group_name=user.selected_group,
         note=note,
+        date_label=format_russian_date(now + timedelta(days=offset + int(shifted))),
     )
     await message.answer_photo(
         photo=FSInputFile(path=settings.picture_path(5)),
@@ -96,6 +113,7 @@ async def cmd_quick_day(
             stage=user.selected_stage or "ВО",
             course=user.selected_course or 1,
             group=user.selected_group,
+            current_week=week_num,
             current_day=day_idx,
         ),
     )
@@ -117,6 +135,7 @@ async def cmd_quick_week(
 
     week_num = get_current_week(tz_name=settings.timezone)
     entries = await ScheduleRepository(session).get_week_schedule(
+        subgroup=user.selected_subgroup,
         group_name=user.selected_group,
         week_number=week_num,
     )
@@ -131,6 +150,7 @@ async def cmd_quick_week(
             stage=user.selected_stage or "ВО",
             course=user.selected_course or 1,
             group=user.selected_group,
+            current_week=week_num,
         ),
     )
 
@@ -143,6 +163,8 @@ async def cmd_help(message: Message) -> None:
         "/today — расписание на сегодня\n"
         "/tomorrow — расписание на завтра\n"
         "/week — расписание на текущую неделю\n"
+        "/teacher Красюк — расписание преподавателя на текущую неделю\n"
+        "/settings — выбор подгруппы\n"
         "/help — справка"
     )
 
@@ -175,3 +197,40 @@ async def cmd_send_logs(message: Message, settings: Settings) -> None:
         return
 
     await message.reply_document(FSInputFile(settings.log_file))
+
+
+@router.message(Command("settings"))
+async def cmd_settings(message: Message, session: AsyncSession, settings: Settings) -> None:
+    if message.from_user is None:
+        return
+    user = await UserRepository(session).upsert(
+        user_id=message.from_user.id,
+        username=message.from_user.username,
+        first_name=message.from_user.first_name,
+        chat_id=message.chat.id,
+    )
+    await message.answer_photo(
+        photo=FSInputFile(path=settings.picture_path(1)),
+        caption="⚙️ Выберите подгруппу:",
+        reply_markup=settings_keyboard(user.selected_subgroup),
+    )
+
+
+@router.message(Command("teacher"))
+async def cmd_teacher(
+    message: Message, command: CommandObject, session: AsyncSession, settings: Settings
+) -> None:
+    query = (command.args or "").strip()
+    if not query:
+        await message.answer("Укажите фамилию преподавателя, например /teacher Красюк.")
+        return
+    week = get_current_week(tz_name=settings.timezone)
+    rows = await ScheduleRepository(session).find_teacher_schedule(query, week_number=week)
+    text = format_teacher_schedule(rows, query=query, week_number=week)
+    chunk = ""
+    for line in text.splitlines(keepends=True):
+        if chunk and len(chunk) + len(line) > 4000:
+            await message.answer(chunk)
+            chunk = ""
+        chunk += line
+    await message.answer(chunk)

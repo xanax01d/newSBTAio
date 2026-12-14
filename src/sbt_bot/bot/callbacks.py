@@ -27,3 +27,8 @@ class ReportCB(CallbackData, prefix="rep"):
     group: str = ""
     day: int = 0
     captcha: str = ""
+
+
+class SettingsCB(CallbackData, prefix="cfg"):
+    action: str
+    subgroup: int = 0

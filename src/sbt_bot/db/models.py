@@ -33,6 +33,9 @@ class User(Base):
 
     selected_stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
     selected_course: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected_subgroup: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     selected_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(

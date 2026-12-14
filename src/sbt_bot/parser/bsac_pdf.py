@@ -265,6 +265,7 @@ class BsacScheduleSource:
     def __init__(self, *, stage_urls: dict[str, str], timeout: float = 20.0) -> None:
         self.stage_urls = stage_urls
         self.timeout = timeout
+        self._file_cache: dict[str, tuple[str | None, str | None, list[ParsedLessonDTO]]] = {}
 
     async def fetch_lessons(self) -> list[ParsedLessonDTO]:
         all_lessons: list[ParsedLessonDTO] = []
@@ -282,7 +283,19 @@ class BsacScheduleSource:
 
                 for link in links:
                     try:
-                        resp = await client.get(link.url)
+                        cached = self._file_cache.get(link.url)
+                        headers = {}
+                        if cached:
+                            etag, modified, _ = cached
+                            if etag:
+                                headers["If-None-Match"] = etag
+                            if modified:
+                                headers["If-Modified-Since"] = modified
+                        resp = await client.get(link.url, headers=headers)
+                        if resp.status_code == 304 and cached:
+                            logger.info("Not modified, using cached lessons for %s", link.url)
+                            all_lessons.extend(cached[2])
+                            continue
                         resp.raise_for_status()
                         parsed = self.parse(
                             resp.content,
@@ -295,6 +308,11 @@ class BsacScheduleSource:
                             link.url,
                             link.stage,
                             link.course_hint,
+                        )
+                        self._file_cache[link.url] = (
+                            resp.headers.get("ETag"),
+                            resp.headers.get("Last-Modified"),
+                            parsed,
                         )
                         all_lessons.extend(parsed)
                     except Exception:

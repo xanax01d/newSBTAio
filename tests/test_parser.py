@@ -1,12 +1,15 @@
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from sbt_bot.db import Base, ScheduleRepository, UserRepository, create_engine_and_sessionmaker
+from sbt_bot.db.models import ScheduleEntry
 from sbt_bot.db.repositories import ParsedLessonDTO
 from sbt_bot.parser.bsac_pdf import (
     BsacPdfScheduleSource,
+    ScheduleLink,
     _detect_day_index,
     _parse_table,
     normalize_group_name,
@@ -14,6 +17,7 @@ from sbt_bot.parser.bsac_pdf import (
 )
 from sbt_bot.parser.bsac_xls import BsacXlsScheduleSource, parse_xls_bytes
 from sbt_bot.parser.service import ScheduleSyncService
+from sbt_bot.utils.ical import build_week_ics
 from sbt_bot.utils.week import DAYS_OF_WEEK
 
 
@@ -66,6 +70,10 @@ async def test_repositories_roundtrip() -> None:
             user_id=101, username="tester", first_name="Test", chat_id=101
         )
         assert user.id == 101
+        assert user.selected_subgroup == 0
+        await user_repo.set_subgroup(101, 2)
+        session.expire_all()
+        assert (await user_repo.get(101)).selected_subgroup == 2
         await user_repo.set_group(101, "СИ-391")
         assert (await user_repo.get(101)).selected_group == "СИ-391"
 
@@ -98,6 +106,33 @@ async def test_repositories_roundtrip() -> None:
         assert len(day_entries) == 1
         assert day_entries[0].lesson_type == "ЛК"
         assert day_entries[0].subject == "Математика"
+
+        await sched_repo.replace_schedule_entries(
+            [
+                ParsedLessonDTO(
+                    group_name="СИ-391",
+                    stage="ВО",
+                    course=1,
+                    week_number=1,
+                    day_of_week=0,
+                    lesson_number=1 if subgroup == 0 else 2,
+                    subgroup=subgroup,
+                    time_range="8:00 - 9:40" if subgroup == 0 else "9:55 - 11:35",
+                    subject="Физика",
+                    teacher="Красюк А.В." if subgroup == 2 else None,
+                )
+                for subgroup in (0, 1, 2)
+            ]
+        )
+        day = await sched_repo.get_day_schedule(
+            group_name="СИ-391", week_number=1, day_of_week=0, subgroup=2
+        )
+        assert [entry.subgroup for entry in day] == [0, 2]
+        week = await sched_repo.get_week_schedule(group_name="СИ-391", week_number=1, subgroup=1)
+        assert [entry.subgroup for entry in week] == [0, 1]
+        rows = await sched_repo.find_teacher_schedule(" Красюк ", week_number=1)
+        assert rows == [(day[1], "СИ-391")]
+        assert await sched_repo.find_teacher_schedule("Красюк", week_number=2) == []
 
     await engine.dispose()
 
@@ -263,3 +298,43 @@ async def test_sync_drop_guard(stats: tuple[int, int], abort: bool) -> None:
         else:
             assert result == (1, 1)
             repo.replace_schedule_entries.assert_awaited_once_with(lessons)
+
+
+def test_build_week_ics() -> None:
+    entry = ScheduleEntry(
+        day_of_week=1, lesson_number=2, subject="Математика", lesson_type="ЛК",
+        teacher="Иванов", subgroup=1, auditorium="301", time_range="10:00–11:40",
+    )
+    data = build_week_ics(
+        [entry], group_name="СИ-391", week_number=1, week_monday=datetime(2026, 12, 21)
+    )
+    lines = data.decode().split("\r\n")
+    assert lines[0] == "BEGIN:VCALENDAR"
+    assert "BEGIN:VEVENT" in lines
+    assert "DTSTART:20261222T100000" in lines
+    assert "DTEND:20261222T114000" in lines
+    assert "SUMMARY:ЛК Математика" in lines
+    assert "LOCATION:301" in lines
+    assert r"DESCRIPTION:Иванов\nПодгруппа 1" in lines
+    assert lines[-3:] == ["END:VEVENT", "END:VCALENDAR", ""]
+
+
+async def test_schedule_cache_reuses_lessons_on_304() -> None:
+    source = BsacPdfScheduleSource(stage_urls={"ВО": "https://example.org/"})
+    link = ScheduleLink("https://example.org/kurs1.pdf", "ВО", 1)
+    source.discover_links = AsyncMock(return_value=[link])
+    lessons = [MagicMock(spec=ParsedLessonDTO)]
+    source.parse = MagicMock(return_value=lessons)
+    modified = "Mon, 21 Dec 2026 10:00:00 GMT"
+    request = httpx.Request("GET", link.url)
+    responses = [
+        httpx.Response(200, request=request, headers={"ETag": '"v1"', "Last-Modified": modified}),
+        httpx.Response(304, request=request),
+    ]
+    with patch.object(httpx.AsyncClient, "get", side_effect=responses) as get:
+        assert await source.fetch_lessons() == lessons
+        assert await source.fetch_lessons() == lessons
+    get.assert_called_with(
+        link.url, headers={"If-None-Match": '"v1"', "If-Modified-Since": modified}
+    )
+    source.parse.assert_called_once()

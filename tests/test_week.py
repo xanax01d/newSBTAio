@@ -1,6 +1,12 @@
 from datetime import datetime
 
-from sbt_bot.utils.week import get_current_week, resolve_day_and_week
+from sbt_bot.utils.week import (
+    format_russian_date,
+    get_current_lesson_status,
+    get_current_week,
+    get_week_monday,
+    resolve_day_and_week,
+)
 
 
 def test_week_containing_september_1() -> None:
@@ -28,3 +34,20 @@ def test_resolve_day_shifts_sunday_to_monday() -> None:
     assert get_current_week(sunday) == 4
     assert get_current_week(datetime(2026, 12, 21)) == 1
     assert resolve_day_and_week(dt=sunday) == (0, 1, True)
+
+
+def test_current_lesson_status() -> None:
+    status = get_current_lesson_status
+    assert status(datetime(2026, 12, 21, 8, 30)) == "Сейчас 1 пара (до звонка 70 мин)"
+    assert status(datetime(2026, 12, 21, 9, 40)) == "До 2 пары: 15 мин"
+    assert status(datetime(2026, 12, 19, 7)) == "До 1 пары: 60 мин"
+    assert status(datetime(2026, 12, 21, 6, 59)) is None
+    assert status(datetime(2026, 12, 20, 8, 30)) is None
+    assert status(datetime(2026, 12, 21, 19, 55)) is None
+
+
+def test_nearest_week_monday() -> None:
+    now = datetime(2026, 12, 22, 12)
+    assert format_russian_date(get_week_monday(1, now)) == "21 декабря"
+    assert get_week_monday(4, now) == datetime(2026, 12, 14)
+    assert get_week_monday(3, now) == datetime(2027, 1, 4)

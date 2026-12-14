@@ -76,6 +76,14 @@ class UserRepository:
             user.selected_group = group_name
             await self.session.commit()
 
+    async def set_subgroup(self, user_id: int, subgroup: int) -> None:
+        if subgroup not in (0, 1, 2):
+            raise ValueError("Invalid subgroup")
+        user = await self.get(user_id)
+        if user is not None:
+            user.selected_subgroup = subgroup
+            await self.session.commit()
+
     async def is_banned(self, user_id: int) -> bool:
         stmt = select(User.is_banned).where(User.id == user_id)
         result = await self.session.scalar(stmt)
@@ -135,6 +143,7 @@ class ScheduleRepository:
         group_name: str,
         week_number: int,
         day_of_week: int,
+        subgroup: int = 0,
     ) -> Sequence[ScheduleEntry]:
         stmt = (
             select(ScheduleEntry)
@@ -146,6 +155,8 @@ class ScheduleRepository:
             )
             .order_by(ScheduleEntry.lesson_number, ScheduleEntry.subgroup)
         )
+        if subgroup in (1, 2):
+            stmt = stmt.where(ScheduleEntry.subgroup.in_([0, subgroup]))
         rows = await self.session.scalars(stmt)
         return list(rows)
 
@@ -154,6 +165,7 @@ class ScheduleRepository:
         *,
         group_name: str,
         week_number: int,
+        subgroup: int = 0,
     ) -> Sequence[ScheduleEntry]:
         stmt = (
             select(ScheduleEntry)
@@ -168,8 +180,24 @@ class ScheduleRepository:
                 ScheduleEntry.subgroup,
             )
         )
+        if subgroup in (1, 2):
+            stmt = stmt.where(ScheduleEntry.subgroup.in_([0, subgroup]))
         rows = await self.session.scalars(stmt)
         return list(rows)
+
+    async def find_teacher_schedule(
+        self, query: str, *, week_number: int
+    ) -> list[tuple[ScheduleEntry, str]]:
+        stmt = (
+            select(ScheduleEntry, StudyGroup.name)
+            .join(StudyGroup)
+            .where(
+                ScheduleEntry.week_number == week_number,
+                ScheduleEntry.teacher.ilike(f"%{query.strip()}%"),
+            )
+            .order_by(ScheduleEntry.day_of_week, ScheduleEntry.lesson_number, StudyGroup.name)
+        )
+        return [(entry, name) for entry, name in await self.session.execute(stmt)]
 
     async def count_schedule_stats(self) -> tuple[int, int]:
         groups = select(func.count()).select_from(StudyGroup).where(StudyGroup.is_active.is_(True))

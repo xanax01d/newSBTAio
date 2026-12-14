@@ -47,11 +47,14 @@ def format_day_schedule(
     week_number: int,
     group_name: str,
     note: str | None = None,
+    date_label: str | None = None,
 ) -> str:
     """Format a single day's schedule as Telegram HTML."""
     day_title = DAYS_ACCUSATIVE[day_of_week]
+    date_suffix = f", {escape(date_label)}" if date_label is not None else ""
     lines = [
-        f"<b>Расписание на <i>{day_title}</i></b> ({week_number} неделя) • "
+        f"<b>Расписание на <i>{day_title}</i>{date_suffix}</b>"
+        f" ({week_number} неделя) • "
         f"<b>{escape(group_name)}</b>",
     ]
     if note:
@@ -112,6 +115,26 @@ def format_week_schedule(
                 )
             lesson_lines.append(f"• <b>{num} пара</b> ({escape(time_str)}): {text}")
 
-        day_blocks.append(f"<b>📅 {day_name}</b>\n" + "\n".join(lesson_lines))
+        lessons = "\n".join(lesson_lines)
+        day_blocks.append(f"<b>📅 {day_name}</b>\n<blockquote>{lessons}</blockquote>")
 
     return "\n\n".join(day_blocks)
+
+
+def format_teacher_schedule(
+    rows: Sequence[tuple[ScheduleEntry, str]], *, query: str, week_number: int
+) -> str:
+    lines = [f"<b>Преподаватель: {escape(query)} · неделя {week_number}</b>"]
+    if not rows:
+        lines.append("Занятий не найдено.")
+    day = None
+    for entry, group in rows:
+        if day != entry.day_of_week:
+            day = entry.day_of_week
+            lines.append(f"\n<b>{DAYS_OF_WEEK[day]}</b>")
+        subgroup = f" ({entry.subgroup} п/г)" if entry.subgroup else ""
+        lines.append(
+            f"{entry.lesson_number} пара ({escape(entry.time_range)}) · "
+            f"{escape(group)}{subgroup} · {_format_subject(entry)}{_format_extra(entry)}"
+        )
+    return "\n".join(lines)

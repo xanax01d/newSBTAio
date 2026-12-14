@@ -77,3 +77,55 @@ def resolve_day_and_week(
         target += timedelta(days=1)
         shifted = True
     return target.weekday(), get_current_week(target, tz_name=tz_name), shifted
+
+
+def get_current_lesson_status(
+    dt: datetime | None = None, *, tz_name: str = "Europe/Minsk"
+) -> str | None:
+    zone = ZoneInfo(tz_name)
+    now = dt or datetime.now(zone)
+    if now.tzinfo:
+        now = now.astimezone(zone)
+    if now.weekday() == 6:
+        return None
+
+    minute = now.hour * 60 + now.minute
+    for num, interval in LESSON_TIMES.items():
+        start, end = (_minutes(value) for value in interval.split(" - "))
+        if start <= minute < end:
+            return f"Сейчас {num} пара (до звонка {end - minute} мин)"
+        if 0 < start - minute <= 60:
+            return f"До {num} пары: {start - minute} мин"
+    return None
+
+
+def _minutes(value: str) -> int:
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def format_russian_date(dt: datetime) -> str:
+    months = (
+        "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+    )
+    return f"{dt.day} {months[dt.month - 1]}"
+
+
+def get_week_monday(
+    week_number: int, dt: datetime | None = None, *, tz_name: str = "Europe/Minsk"
+) -> datetime:
+    """Find the nearest matching academic week, preferring future weeks on ties."""
+    if not 1 <= week_number <= 4:
+        raise ValueError("week_number must be between 1 and 4")
+    zone = ZoneInfo(tz_name)
+    now = dt or datetime.now(zone)
+    if now.tzinfo:
+        now = now.astimezone(zone)
+    monday = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+    # Check actual weeks because the cycle resets around September 1.
+    for offset in (0, 1, -1, 2, -2, 3, -3, 4, -4):
+        candidate = monday + timedelta(weeks=offset)
+        if get_current_week(candidate, tz_name=tz_name) == week_number:
+            return candidate
+    raise ValueError("No matching academic week")

@@ -55,3 +55,12 @@ def test_format_week_schedule_lists_all_days() -> None:
     assert "📅 Понедельник" in text
     assert "Математика" in text
     assert "📅 Суббота" in text
+    assert text.count("<blockquote>") == text.count("</blockquote>") == 1
+    assert "Математика" in text.split("<blockquote>")[1].split("</blockquote>")[0]
+
+
+def test_format_day_schedule_date() -> None:
+    text = format_day_schedule(
+        [], day_of_week=0, week_number=1, group_name="СИ-391", date_label="21 декабря"
+    )
+    assert "<b>Расписание на <i>Понедельник</i>, 21 декабря</b>" in text

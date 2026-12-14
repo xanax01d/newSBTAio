@@ -4,6 +4,7 @@ from sbt_bot.bot.keyboards.menu import (
     group_keyboard,
     schedule_day_keyboard,
     schedule_week_keyboard,
+    settings_keyboard,
     stage_keyboard,
 )
 from sbt_bot.bot.keyboards.report import captcha_keyboard, report_back_keyboard
@@ -16,5 +17,6 @@ __all__ = [
     "report_back_keyboard",
     "schedule_day_keyboard",
     "schedule_week_keyboard",
+    "settings_keyboard",
     "stage_keyboard",
 ]

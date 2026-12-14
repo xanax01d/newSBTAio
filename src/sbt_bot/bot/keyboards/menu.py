@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from sbt_bot.bot.callbacks import MenuCB, QuickCB, ReportCB
+from sbt_bot.bot.callbacks import MenuCB, QuickCB, ReportCB, SettingsCB
 from sbt_bot.utils.week import DAYS_OF_WEEK
 
 _DAY_SHORT: tuple[str, ...] = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
@@ -20,7 +20,7 @@ def stage_keyboard(
         builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
         builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
         builder.button(text="📆 Неделя", callback_data=QuickCB(action="week"))
-        builder.adjust(3)
+        builder.button(text="⚙️ Настройки", callback_data=SettingsCB(action="open"))
 
     stage_list = (
         list(stages)
@@ -33,7 +33,7 @@ def stage_keyboard(
             callback_data=MenuCB(level=1, stage=stage),
         )
     if saved_group:
-        builder.adjust(3, 2, 2)
+        builder.adjust(3, 1, 2)
     else:
         builder.adjust(2, 2)
     return builder.as_markup()
@@ -158,8 +158,24 @@ def schedule_week_keyboard(
     builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
     builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
     builder.button(
+        text="📥 В календарь",
+        callback_data=MenuCB(level=6, stage=stage, course=course, group=group, week=current_week),
+    )
+    builder.button(text="✖️ Скрыть", callback_data=QuickCB(action="close"))
+    builder.button(
         text="⬅️ К выбору дня",
         callback_data=MenuCB(level=3, stage=stage, course=course, group=group),
     )
-    builder.adjust(4, 2, 1)
+    builder.adjust(4, 2, 2, 1)
     return builder.as_markup()
+
+
+def settings_keyboard(selected_subgroup: int = 0) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for number, label in enumerate(("Обе", "1 п/г", "2 п/г")):
+        builder.button(
+            text=f"[{label}]" if number == selected_subgroup else label,
+            callback_data=SettingsCB(action="subgroup", subgroup=number),
+        )
+    builder.button(text="⬅️ Назад", callback_data=MenuCB(level=0))
+    return builder.adjust(3, 1).as_markup()
