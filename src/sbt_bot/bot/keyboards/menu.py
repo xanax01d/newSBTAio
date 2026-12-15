@@ -161,12 +161,16 @@ def schedule_week_keyboard(
         text="📥 В календарь",
         callback_data=MenuCB(level=6, stage=stage, course=course, group=group, week=current_week),
     )
+    builder.button(
+        text="📊 Нагрузка",
+        callback_data=MenuCB(level=7, stage=stage, course=course, group=group, week=current_week),
+    )
     builder.button(text="✖️ Скрыть", callback_data=QuickCB(action="close"))
     builder.button(
         text="⬅️ К выбору дня",
         callback_data=MenuCB(level=3, stage=stage, course=course, group=group),
     )
-    builder.adjust(4, 2, 2, 1)
+    builder.adjust(4, 2, 3, 1)
     return builder.as_markup()
 
 

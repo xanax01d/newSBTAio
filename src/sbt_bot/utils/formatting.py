@@ -138,3 +138,20 @@ def format_teacher_schedule(
             f"{escape(group)}{subgroup} · {_format_subject(entry)}{_format_extra(entry)}"
         )
     return "\n".join(lines)
+
+
+def format_workload_summary(
+    entries: Sequence[ScheduleEntry], *, group_name: str, week_number: int
+) -> str:
+    days: dict[int, set[int]] = defaultdict(set)
+    counts = dict.fromkeys(("ЛК", "ПЗ", "ЛР", "Ф", "Прочие"), 0)
+    for entry in entries:
+        days[entry.day_of_week].add(entry.lesson_number)
+        kind = entry.lesson_type or ""
+        counts[kind if kind in counts else "Прочие"] += 1
+    gaps = sum(max(slots) - min(slots) + 1 - len(slots) for slots in days.values())
+    breakdown = "\n".join(f"{kind}: {count}" for kind, count in counts.items())
+    return (
+        f"📊 <b>Нагрузка · {escape(group_name)} · {week_number} неделя</b>\n\n"
+        f"Всего пар: {len(entries)}\nУчебных дней: {len(days)}\nОкна: {gaps}\n\n{breakdown}"
+    )

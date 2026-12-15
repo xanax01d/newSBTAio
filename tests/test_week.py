@@ -43,7 +43,7 @@ def test_current_lesson_status() -> None:
     assert status(datetime(2026, 12, 19, 7)) == "До 1 пары: 60 мин"
     assert status(datetime(2026, 12, 21, 6, 59)) is None
     assert status(datetime(2026, 12, 20, 8, 30)) is None
-    assert status(datetime(2026, 12, 21, 19, 55)) is None
+    assert status(datetime(2026, 12, 21, 21, 50)) is None
 
 
 def test_nearest_week_monday() -> None:

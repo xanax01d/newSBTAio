@@ -93,21 +93,25 @@ class BsacXlsScheduleSource(BsacScheduleSource):
     name = "bsac_xls"
     parse = staticmethod(parse_xls_bytes)
 
-    async def _discover_xls_links(
+    async def discover_links(
         self, client: httpx.AsyncClient, page_url: str, stage: str
     ) -> list[ScheduleLink]:
-        response = await client.get(page_url)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "html.parser")
-        links = {}
-        for anchor in soup.find_all("a", href=True):
-            url = urljoin(str(response.url), str(anchor["href"]).strip())
-            path = unquote(urlsplit(url).path)
-            if not path.lower().endswith(".xls"):
-                continue
-            match = _COURSE.search(path.replace("_", " ")) or _COURSE.search(anchor.get_text())
-            course = int(match[1] or match[2]) if match else None
-            links[url] = ScheduleLink(url, stage, course)
-        return list(links.values())
+        return await discover_excel_links(client, page_url, stage, ".xls")
 
-    discover_links = _discover_xls_links
+
+async def discover_excel_links(
+    client: httpx.AsyncClient, page_url: str, stage: str, suffix: str
+) -> list[ScheduleLink]:
+    response = await client.get(page_url)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
+    links = {}
+    for anchor in soup.find_all("a", href=True):
+        url = urljoin(str(response.url), str(anchor["href"]).strip())
+        path = unquote(urlsplit(url).path)
+        if not path.lower().endswith(suffix):
+            continue
+        match = _COURSE.search(path.replace("_", " ")) or _COURSE.search(anchor.get_text())
+        course = int(match[1] or match[2]) if match else None
+        links[url] = ScheduleLink(url, stage, course)
+    return list(links.values())

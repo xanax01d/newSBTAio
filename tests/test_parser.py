@@ -1,8 +1,10 @@
 from datetime import datetime
+from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from openpyxl import Workbook
 
 from sbt_bot.db import Base, ScheduleRepository, UserRepository, create_engine_and_sessionmaker
 from sbt_bot.db.models import ScheduleEntry
@@ -16,9 +18,10 @@ from sbt_bot.parser.bsac_pdf import (
     parse_lesson_details,
 )
 from sbt_bot.parser.bsac_xls import BsacXlsScheduleSource, parse_xls_bytes
+from sbt_bot.parser.bsac_xlsx import BsacXlsxScheduleSource, parse_xlsx_bytes
 from sbt_bot.parser.service import ScheduleSyncService
 from sbt_bot.utils.ical import build_week_ics
-from sbt_bot.utils.week import DAYS_OF_WEEK
+from sbt_bot.utils.week import DAYS_OF_WEEK, get_current_week
 
 
 def test_normalize_group_name() -> None:
@@ -338,3 +341,40 @@ async def test_schedule_cache_reuses_lessons_on_304() -> None:
         link.url, headers={"If-None-Match": '"v1"', "If-Modified-Since": modified}
     )
     source.parse.assert_called_once()
+
+
+def test_parse_xlsx_bytes() -> None:
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Расписание 3 курса СИ-391, ТК-311"])
+    sheet.append(["Дата", "Время", "СИ-391", None, None, None, "ТК-311"])
+    sheet.merge_cells("C2:F2")
+    sheet.merge_cells("G2:H2")
+    monday = datetime(2026, 9, 7)
+    sheet.append([monday, "8:00-9:40", "2 ЛК, Кодирование, Лагутин А.Е., ауд. 432"])
+    sheet.merge_cells("C3:F3")
+    sheet.append([None, "20:10-21:50", "4 ЛР, СвИк, к.2", None, "ПЗ, Сети, 305", None, "Язык"])
+    sheet.append([datetime(2026, 9, 13), "8:00-9:40", "Пропустить"])
+    data = BytesIO()
+    book.save(data)
+    first, left, right, other = parse_xlsx_bytes(data.getvalue(), stage="ВО Заочное")
+    assert (first.course, first.week_number, first.day_of_week) == (3, get_current_week(monday), 0)
+    assert (first.subject, first.lesson_type, first.subgroup) == ("Кодирование", "ЛК", 0)
+    assert (first.teacher, first.auditorium) == ("Лагутин А.Е.", "432")
+    assert (left.lesson_number, left.subgroup, left.auditorium) == (7, 1, "к.2")
+    assert (right.subgroup, right.lesson_type, right.auditorium) == (2, "ПЗ", "305")
+    assert (other.group_name, other.subgroup, other.subject) == ("ТК-311", 0, "Язык")
+
+
+async def test_discover_xlsx_links() -> None:
+    page = "https://bsac.by/tasks/vo/zo"
+    html = """
+    <a href="/3_kurs.XLSX?v=1">Расписание</a>
+    <a href="/3_kurs.XLSX?v=1">Копия</a>
+    <a href="old.xls">Архив</a>
+    """
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport) as client:
+        source = BsacXlsxScheduleSource(stage_urls={})
+        links = await source.discover_links(client, page, "ВО Заочное")
+    assert links == [ScheduleLink("https://bsac.by/3_kurs.XLSX?v=1", "ВО Заочное", 3)]

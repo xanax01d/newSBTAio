@@ -22,7 +22,11 @@ from sbt_bot.bot.keyboards import (
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
 from sbt_bot.db.repositories import ScheduleRepository, UserRepository
-from sbt_bot.utils.formatting import format_day_schedule, format_week_schedule
+from sbt_bot.utils.formatting import (
+    format_day_schedule,
+    format_week_schedule,
+    format_workload_summary,
+)
 from sbt_bot.utils.ical import build_week_ics
 from sbt_bot.utils.week import (
     format_russian_date,
@@ -281,6 +285,7 @@ async def on_quick_week(
     await on_show_week_schedule(call, MenuCB(level=5), session, settings)
 
 
+@router.callback_query(MenuCB.filter(F.level == 7))
 @router.callback_query(MenuCB.filter(F.level == 5))
 async def on_show_week_schedule(
     call: CallbackQuery,
@@ -310,7 +315,8 @@ async def on_show_week_schedule(
         group_name=group_name,
         week_number=week_num,
     )
-    text = format_week_schedule(entries, week_number=week_num, group_name=group_name)
+    formatter = format_workload_summary if callback_data.level == 7 else format_week_schedule
+    text = formatter(entries, week_number=week_num, group_name=group_name)
     markup = schedule_week_keyboard(stage, course, group_name, current_week=week_num)
     if message.text:
         with suppress(TelegramBadRequest):

@@ -1,5 +1,9 @@
 from sbt_bot.db.models import ScheduleEntry
-from sbt_bot.utils.formatting import format_day_schedule, format_week_schedule
+from sbt_bot.utils.formatting import (
+    format_day_schedule,
+    format_week_schedule,
+    format_workload_summary,
+)
 
 
 def test_format_day_schedule_empty() -> None:
@@ -64,3 +68,15 @@ def test_format_day_schedule_date() -> None:
         [], day_of_week=0, week_number=1, group_name="СИ-391", date_label="21 декабря"
     )
     assert "<b>Расписание на <i>Понедельник</i>, 21 декабря</b>" in text
+
+
+def test_format_workload_summary() -> None:
+    entries = [
+        ScheduleEntry(day_of_week=day, lesson_number=num, lesson_type=kind)
+        for day, num, kind in [(0, 3, "ЛК"), (0, 1, "ЛР"), (2, 4, None)]
+    ]
+    text = format_workload_summary(entries, group_name="А&Б", week_number=2)
+    assert "А&amp;Б" in text and "2 неделя" in text
+    assert "Всего пар: 3" in text and "Учебных дней: 2" in text and "Окна: 1" in text
+    assert "ЛК: 1" in text and "ЛР: 1" in text and "Прочие: 1" in text
+    assert "Всего пар: 0" in format_workload_summary([], group_name="А", week_number=1)
