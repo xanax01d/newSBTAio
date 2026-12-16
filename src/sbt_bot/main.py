@@ -8,7 +8,8 @@ from aiogram.fsm.storage.redis import RedisStorage
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from redis.asyncio import Redis
 
-from sbt_bot.bot.handlers import menu_router, report_router, start_router
+from sbt_bot.bot.digest import send_daily_digest
+from sbt_bot.bot.handlers import inline_router, menu_router, report_router, start_router
 from sbt_bot.bot.middlewares import BanCheckMiddleware, DbSessionMiddleware
 from sbt_bot.config import Settings, load_settings
 from sbt_bot.db import create_engine_and_sessionmaker
@@ -42,12 +43,13 @@ async def run_bot(settings: Settings) -> None:
     xlsx_source = BsacXlsxScheduleSource(stage_urls={"ВО Заочное": settings.bsac_vo_zo_url})
     xls_source = BsacXlsScheduleSource(stage_urls={"ССО Дневное": settings.bsac_sso_url})
     sync_service = ScheduleSyncService(
+        bot=bot,
         sources=[pdf_source, xls_source, xlsx_source],
         session_factory=session_factory,
     )
     dp["sync_service"] = sync_service
 
-    dp.include_routers(start_router, menu_router, report_router)
+    dp.include_routers(start_router, menu_router, report_router, inline_router)
 
     scheduler = AsyncIOScheduler(timezone=settings.timezone)
     scheduler.add_job(
@@ -57,6 +59,20 @@ async def run_bot(settings: Settings) -> None:
         id="schedule_sync",
         replace_existing=True,
     )
+    for mode, days, hour, minute in (
+        ("morning", "mon-sat", 7, 30),
+        ("evening", "sun,mon-fri", 20, 0),
+    ):
+        scheduler.add_job(
+            send_daily_digest,
+            trigger="cron",
+            day_of_week=days,
+            hour=hour,
+            minute=minute,
+            args=(bot, session_factory),
+            kwargs={"mode": mode, "tz_name": settings.timezone},
+            id=f"digest_{mode}",
+        )
     scheduler.start()
 
     # Initial sync in background so bot starts responding immediately

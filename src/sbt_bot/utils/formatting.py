@@ -46,6 +46,7 @@ def format_day_schedule(
     day_of_week: int,
     week_number: int,
     group_name: str,
+    compact: bool = False,
     note: str | None = None,
     date_label: str | None = None,
 ) -> str:
@@ -63,6 +64,15 @@ def format_day_schedule(
 
     if not entries:
         lines.append("Пар нет.")
+        return "\n".join(lines)
+
+    if compact:
+        for entry in sorted(entries, key=lambda item: (item.lesson_number, item.subgroup)):
+            num = entry.lesson_number
+            time = escape(entry.time_range or LESSON_TIMES.get(num, ""))
+            room = f" (ауд. {escape(entry.auditorium)})" if entry.auditorium else ""
+            prefix = f"{entry.subgroup} п/г: " if entry.subgroup else ""
+            lines.append(f"<b>{num}.</b> {time} — {prefix}{escape(entry.subject)}{room}")
         return "\n".join(lines)
 
     by_lesson: dict[int, list[ScheduleEntry]] = defaultdict(list)

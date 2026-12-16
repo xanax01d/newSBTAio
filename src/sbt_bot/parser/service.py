@@ -1,9 +1,11 @@
 import logging
 from collections.abc import Sequence
+from html import escape
 
+from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sbt_bot.db.repositories import ParsedLessonDTO, ScheduleRepository
+from sbt_bot.db.repositories import ParsedLessonDTO, ScheduleRepository, UserRepository
 from sbt_bot.parser.base import ScheduleSource
 
 logger = logging.getLogger(__name__)
@@ -17,7 +19,9 @@ class ScheduleSyncService:
         *,
         sources: Sequence[ScheduleSource],
         session_factory: async_sessionmaker[AsyncSession],
+        bot: Bot | None = None,
     ) -> None:
+        self.bot = bot
         self.sources = sources
         self.session_factory = session_factory
 
@@ -51,10 +55,33 @@ class ScheduleSyncService:
                 logger.warning("No lessons collected from any source")
                 return 0, 0
 
+            names = sorted({item.group_name for item in collected})
+            before = None
+            if self.bot is not None and existing_entries:
+                before = await repo.get_entries_snapshot(names)
             groups_count, entries_count = await repo.replace_schedule_entries(collected)
-            logger.info(
-                "Schedule sync complete: %d groups, %d entries saved",
-                groups_count,
-                entries_count,
-            )
-            return groups_count, entries_count
+            recipients = []
+            if before is not None:
+                after = await repo.get_entries_snapshot(names)
+                changed = [name for name in names if before.get(name) != after.get(name)]
+                if changed:
+                    users = await UserRepository(session).list_change_subscribers(changed)
+                    recipients = [(user.id, user.selected_group) for user in users]
+
+        if self.bot is not None:
+            for user_id, group in recipients:
+                try:
+                    await self.bot.send_message(
+                        chat_id=user_id,
+                        text=f"🔔 Расписание группы <b>{escape(group)}</b> изменилось. /week",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    logger.exception("Change notification failed for %s", user_id)
+
+        logger.info(
+            "Schedule sync complete: %d groups, %d entries saved",
+            groups_count,
+            entries_count,
+        )
+        return groups_count, entries_count

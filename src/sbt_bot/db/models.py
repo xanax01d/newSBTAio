@@ -31,6 +31,16 @@ class User(Base):
     chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     is_banned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    notify_changes: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    digest_mode: Mapped[str] = mapped_column(
+        String(16), default="off", server_default="off", nullable=False
+    )
+    compact_mode: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+
     selected_stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
     selected_course: Mapped[int | None] = mapped_column(Integer, nullable=True)
     selected_subgroup: Mapped[int] = mapped_column(

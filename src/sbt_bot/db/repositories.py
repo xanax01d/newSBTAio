@@ -84,6 +84,47 @@ class UserRepository:
             user.selected_subgroup = subgroup
             await self.session.commit()
 
+    async def _require_user(self, user_id: int) -> User:
+        user = await self.get(user_id)
+        if user is None:
+            raise ValueError("Unknown user")
+        return user
+
+    async def toggle_notify_changes(self, user_id: int) -> bool:
+        user = await self._require_user(user_id)
+        user.notify_changes = enabled = not user.notify_changes
+        await self.session.commit()
+        return enabled
+
+    async def toggle_compact_mode(self, user_id: int) -> bool:
+        user = await self._require_user(user_id)
+        user.compact_mode = enabled = not user.compact_mode
+        await self.session.commit()
+        return enabled
+
+    async def cycle_digest_mode(self, user_id: int) -> str:
+        user = await self._require_user(user_id)
+        modes = ("off", "morning", "evening", "both")
+        user.digest_mode = mode = modes[(modes.index(user.digest_mode) + 1) % len(modes)]
+        await self.session.commit()
+        return mode
+
+    async def list_change_subscribers(self, group_names: Sequence[str]) -> list[User]:
+        stmt = select(User).where(
+            User.is_banned.is_(False),
+            User.notify_changes.is_(True),
+            User.selected_group.in_(group_names),
+        )
+        return list(await self.session.scalars(stmt))
+
+    async def list_digest_subscribers(self, modes: Sequence[str]) -> list[User]:
+        stmt = select(User).where(
+            User.is_banned.is_(False),
+            User.selected_group.is_not(None),
+            User.digest_mode.in_(modes),
+        )
+        return list(await self.session.scalars(stmt))
+
     async def is_banned(self, user_id: int) -> bool:
         stmt = select(User.is_banned).where(User.id == user_id)
         result = await self.session.scalar(stmt)
@@ -136,6 +177,34 @@ class ScheduleRepository:
         )
         rows = await self.session.scalars(stmt)
         return list(rows)
+
+    async def search_groups(self, query: str, limit: int = 10) -> list[str]:
+        stmt = (
+            select(StudyGroup.name)
+            .where(
+                StudyGroup.is_active.is_(True),
+                StudyGroup.name.icontains(query.strip().upper(), autoescape=True),
+            )
+            .order_by(StudyGroup.name)
+            .limit(limit)
+        )
+        return list(await self.session.scalars(stmt))
+
+    async def get_entries_snapshot(
+        self, group_names: Sequence[str]
+    ) -> dict[str, set[tuple[int, int, int, int, str, str, str | None, str | None, str | None]]]:
+        stmt = (
+            select(StudyGroup.name, ScheduleEntry)
+            .join(ScheduleEntry)
+            .where(StudyGroup.name.in_(group_names))
+        )
+        snapshot = {name: set() for name in group_names}
+        for name, entry in await self.session.execute(stmt):
+            snapshot[name].add((
+                entry.week_number, entry.day_of_week, entry.lesson_number, entry.subgroup,
+                entry.time_range, entry.subject, entry.auditorium, entry.teacher, entry.lesson_type,
+            ))
+        return snapshot
 
     async def get_day_schedule(
         self,

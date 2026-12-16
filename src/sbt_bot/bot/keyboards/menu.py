@@ -174,12 +174,24 @@ def schedule_week_keyboard(
     return builder.as_markup()
 
 
-def settings_keyboard(selected_subgroup: int = 0) -> InlineKeyboardMarkup:
+def settings_keyboard(
+    selected_subgroup: int = 0,
+    notify_changes: bool = False,
+    digest_mode: str = "off",
+    compact_mode: bool = False,
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for number, label in enumerate(("Обе", "1 п/г", "2 п/г")):
         builder.button(
             text=f"[{label}]" if number == selected_subgroup else label,
             callback_data=SettingsCB(action="subgroup", subgroup=number),
         )
+    modes = {"off": "выкл.", "morning": "утром", "evening": "вечером", "both": "утром и вечером"}
+    for action, label in (
+        ("notify", f"Изменения: {'вкл.' if notify_changes else 'выкл.'}"),
+        ("digest", f"Рассылка: {modes[digest_mode]}"),
+        ("compact", f"Компактный вид: {'вкл.' if compact_mode else 'выкл.'}"),
+    ):
+        builder.button(text=label, callback_data=SettingsCB(action=action))
     builder.button(text="⬅️ Назад", callback_data=MenuCB(level=0))
     return builder.adjust(3, 1).as_markup()

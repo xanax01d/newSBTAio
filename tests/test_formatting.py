@@ -80,3 +80,15 @@ def test_format_workload_summary() -> None:
     assert "Всего пар: 3" in text and "Учебных дней: 2" in text and "Окна: 1" in text
     assert "ЛК: 1" in text and "ЛР: 1" in text and "Прочие: 1" in text
     assert "Всего пар: 0" in format_workload_summary([], group_name="А", week_number=1)
+
+
+def test_compact_day_schedule() -> None:
+    entry = ScheduleEntry(
+        lesson_number=2, subgroup=0, time_range="10:00", subject="A&B", auditorium="<1>",
+        teacher="Иванов",
+    )
+    text = format_day_schedule(
+        [entry], day_of_week=0, week_number=1, group_name="СИ-391", compact=True
+    )
+    assert text.splitlines()[-1] == "<b>2.</b> 10:00 — A&amp;B (ауд. &lt;1&gt;)"
+    assert "Иванов" not in text

@@ -100,6 +100,7 @@ async def cmd_quick_day(
     )
     caption = format_day_schedule(
         entries,
+        compact=user.compact_mode if user else False,
         day_of_week=day_idx,
         week_number=week_num,
         group_name=user.selected_group,
@@ -164,7 +165,7 @@ async def cmd_help(message: Message) -> None:
         "/tomorrow — расписание на завтра\n"
         "/week — расписание на текущую неделю\n"
         "/teacher Красюк — расписание преподавателя на текущую неделю\n"
-        "/settings — выбор подгруппы\n"
+        "/settings — подгруппа, уведомления и вид расписания\n"
         "/help — справка"
     )
 
@@ -211,8 +212,10 @@ async def cmd_settings(message: Message, session: AsyncSession, settings: Settin
     )
     await message.answer_photo(
         photo=FSInputFile(path=settings.picture_path(1)),
-        caption="⚙️ Выберите подгруппу:",
-        reply_markup=settings_keyboard(user.selected_subgroup),
+        caption="⚙️ Настройки расписания",
+        reply_markup=settings_keyboard(
+            user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode
+        ),
     )
 
 

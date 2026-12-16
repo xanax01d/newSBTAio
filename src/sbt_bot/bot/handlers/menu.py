@@ -195,6 +195,7 @@ async def on_show_day_schedule(
     )
     caption = format_day_schedule(
         entries,
+        compact=user.compact_mode if user else False,
         day_of_week=callback_data.day,
         week_number=week_num,
         group_name=group_name,
@@ -251,6 +252,7 @@ async def on_quick_day(
     )
     caption = format_day_schedule(
         entries,
+        compact=user.compact_mode if user else False,
         day_of_week=day_idx,
         week_number=week_num,
         group_name=user.selected_group,
@@ -326,8 +328,7 @@ async def on_show_week_schedule(
     await call.answer()
 
 
-@router.callback_query(SettingsCB.filter(F.action == "open"))
-@router.callback_query(SettingsCB.filter(F.action == "subgroup"))
+@router.callback_query(SettingsCB.filter())
 async def on_settings(
     call: CallbackQuery, callback_data: SettingsCB, session: AsyncSession
 ) -> None:
@@ -340,16 +341,24 @@ async def on_settings(
         if callback_data.subgroup not in (0, 1, 2):
             await call.answer("Неизвестная подгруппа.", show_alert=True)
             return
-        if callback_data.subgroup != user.selected_subgroup:
-            await repo.set_subgroup(user.id, callback_data.subgroup)
-            await call.message.edit_reply_markup(
-                reply_markup=settings_keyboard(callback_data.subgroup)
-            )
+        if callback_data.subgroup == user.selected_subgroup:
+            await call.answer()
+            return
+        await repo.set_subgroup(user.id, callback_data.subgroup)
+    elif callback_data.action == "notify":
+        await repo.toggle_notify_changes(user.id)
+    elif callback_data.action == "digest":
+        await repo.cycle_digest_mode(user.id)
+    elif callback_data.action == "compact":
+        await repo.toggle_compact_mode(user.id)
+
+    markup = settings_keyboard(
+        user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode
+    )
+    if callback_data.action == "open":
+        await call.message.edit_caption(caption="⚙️ Настройки расписания", reply_markup=markup)
     else:
-        await call.message.edit_caption(
-            caption="⚙️ Выберите подгруппу:",
-            reply_markup=settings_keyboard(user.selected_subgroup),
-        )
+        await call.message.edit_reply_markup(reply_markup=markup)
     await call.answer()
 
 

@@ -74,6 +74,13 @@ async def test_repositories_roundtrip() -> None:
         )
         assert user.id == 101
         assert user.selected_subgroup == 0
+        assert not user.notify_changes and not user.compact_mode and user.digest_mode == "off"
+        assert await user_repo.toggle_notify_changes(101)
+        assert await user_repo.toggle_compact_mode(101)
+        for mode in ("morning", "evening", "both", "off"):
+            assert await user_repo.cycle_digest_mode(101) == mode
+        assert not await user_repo.toggle_notify_changes(101)
+        assert not await user_repo.toggle_compact_mode(101)
         await user_repo.set_subgroup(101, 2)
         session.expire_all()
         assert (await user_repo.get(101)).selected_subgroup == 2
@@ -98,6 +105,8 @@ async def test_repositories_roundtrip() -> None:
             ]
         )
         assert await sched_repo.count_schedule_stats() == (1, 1)
+        assert await sched_repo.search_groups("си-3", limit=1) == ["СИ-391"]
+        assert await sched_repo.search_groups("%") == []
         assert groups_cnt == 1
         assert entries_cnt == 1
         assert await sched_repo.list_stages() == ["ВО"]
@@ -378,3 +387,33 @@ async def test_discover_xlsx_links() -> None:
         source = BsacXlsxScheduleSource(stage_urls={})
         links = await source.discover_links(client, page, "ВО Заочное")
     assert links == [ScheduleLink("https://bsac.by/3_kurs.XLSX?v=1", "ВО Заочное", 3)]
+
+
+async def test_sync_notifies_only_on_change() -> None:
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with factory() as session:
+        users = UserRepository(session)
+        for uid in (1, 2, 3):
+            await users.upsert(user_id=uid, username=None, first_name=None, chat_id=uid)
+            await users.set_group(uid, "СИ-391")
+            if uid != 3:
+                await users.toggle_notify_changes(uid)
+
+    source = MagicMock()
+    source.fetch_lessons = AsyncMock()
+    bot = AsyncMock()
+    bot.send_message.side_effect = [RuntimeError("blocked"), None]
+    service = ScheduleSyncService(sources=[source], session_factory=factory, bot=bot)
+    for subject in ("Сети", "Сети", "Математика"):
+        source.fetch_lessons.return_value = [
+            ParsedLessonDTO("СИ-391", "ВО", 1, 1, 0, 1, 0, "8:00 - 9:40", subject)
+        ]
+        assert await service.sync_all() == (1, 1)
+        if subject == "Сети":
+            bot.send_message.assert_not_awaited()
+    calls = bot.send_message.await_args_list
+    assert sorted(call.kwargs["chat_id"] for call in calls) == [1, 2]
+    assert all("СИ-391" in call.kwargs["text"] for call in calls)
+    await engine.dispose()
