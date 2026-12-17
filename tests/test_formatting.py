@@ -4,6 +4,7 @@ from sbt_bot.utils.formatting import (
     format_week_schedule,
     format_workload_summary,
 )
+from sbt_bot.utils.image_card import render_week_png
 
 
 def test_format_day_schedule_empty() -> None:
@@ -92,3 +93,32 @@ def test_compact_day_schedule() -> None:
     )
     assert text.splitlines()[-1] == "<b>2.</b> 10:00 — A&amp;B (ауд. &lt;1&gt;)"
     assert "Иванов" not in text
+
+
+def test_render_week_png() -> None:
+    lesson = ScheduleEntry(
+        day_of_week=0,
+        lesson_number=1,
+        time_range="8:00 - 9:40",
+        subject="Основы алгоритмизации и программирования",
+        lesson_type="ЛК",
+        teacher="Иванов И.И.",
+        auditorium="301",
+    )
+    data = render_week_png([lesson], group_name="СИ-391", week_number=2)
+    assert data.startswith(b"\x89PNG")
+
+
+def test_day_schedule_personal_notes() -> None:
+    entry = ScheduleEntry(subject="Математика (ЛК)", lesson_number=1, subgroup=0)
+    for compact in (True, False):
+        text = format_day_schedule(
+            [entry],
+            day_of_week=0,
+            week_number=1,
+            group_name="А",
+            compact=compact,
+            notes={"Математика": "сдать РГР", "Физика": "лишнее"},
+        )
+        assert "\n📝 <i>сдать РГР</i>" in text
+        assert "лишнее" not in text

@@ -32,3 +32,4 @@ class ReportCB(CallbackData, prefix="rep"):
 class SettingsCB(CallbackData, prefix="cfg"):
     action: str
     subgroup: int = 0
+    group: str = ""

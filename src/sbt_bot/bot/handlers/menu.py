@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import suppress
 from datetime import datetime, timedelta
 from html import escape
@@ -21,13 +22,14 @@ from sbt_bot.bot.keyboards import (
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
-from sbt_bot.db.repositories import ScheduleRepository, UserRepository
+from sbt_bot.db.repositories import NoteRepository, ScheduleRepository, UserRepository
 from sbt_bot.utils.formatting import (
     format_day_schedule,
     format_week_schedule,
     format_workload_summary,
 )
 from sbt_bot.utils.ical import build_week_ics
+from sbt_bot.utils.image_card import render_week_png
 from sbt_bot.utils.week import (
     format_russian_date,
     get_current_lesson_status,
@@ -72,7 +74,11 @@ async def on_select_stage(
                 media=FSInputFile(path=settings.picture_path(1), filename="First_step.png"),
                 caption=caption,
             ),
-            reply_markup=stage_keyboard(stages, saved_group=user.selected_group),
+            reply_markup=stage_keyboard(
+                stages,
+                saved_group=user.selected_group,
+                favorites=await user_repo.list_favorites(user.id),
+            ),
         )
     await state.set_state(MenuStates.stage)
     await call.answer()
@@ -156,7 +162,11 @@ async def on_select_day(
                 caption=f"Выбранная группа: <b><i>{escape(callback_data.group)}</i></b>",
             ),
             reply_markup=day_keyboard(
-                callback_data.stage, callback_data.course, callback_data.group
+                callback_data.stage,
+                callback_data.course,
+                callback_data.group,
+                is_favorite=callback_data.group
+                in await UserRepository(session).list_favorites(call.from_user.id),
             ),
         )
     await state.set_state(MenuStates.day)
@@ -195,6 +205,9 @@ async def on_show_day_schedule(
     )
     caption = format_day_schedule(
         entries,
+        notes=await NoteRepository(session).list_notes_for_group(call.from_user.id, group_name)
+        if call.message.chat.type == "private"
+        else None,
         compact=user.compact_mode if user else False,
         day_of_week=callback_data.day,
         week_number=week_num,
@@ -252,6 +265,11 @@ async def on_quick_day(
     )
     caption = format_day_schedule(
         entries,
+        notes=await NoteRepository(session).list_notes_for_group(
+            call.from_user.id, user.selected_group
+        )
+        if call.message.chat.type == "private"
+        else None,
         compact=user.compact_mode if user else False,
         day_of_week=day_idx,
         week_number=week_num,
@@ -330,12 +348,39 @@ async def on_show_week_schedule(
 
 @router.callback_query(SettingsCB.filter())
 async def on_settings(
-    call: CallbackQuery, callback_data: SettingsCB, session: AsyncSession
+    call: CallbackQuery,
+    callback_data: SettingsCB,
+    session: AsyncSession,
+    state: FSMContext,
+    settings: Settings,
 ) -> None:
     repo = UserRepository(session)
     user = await repo.get(call.from_user.id)
     if user is None or not isinstance(call.message, Message):
         await call.answer("Сначала выполните /start.", show_alert=True)
+        return
+    group = callback_data.group
+    if callback_data.action == "fav":
+        added, favorites = await repo.toggle_favorite(user.id, group)
+        if not added and len(favorites) == 3:
+            await call.answer("Можно добавить до трёх групп.", show_alert=True)
+            return
+        with suppress(TelegramBadRequest):
+            await call.message.edit_reply_markup(
+                reply_markup=day_keyboard(
+                    user.selected_stage or "ВО", user.selected_course or 1, group, added
+                )
+            )
+        await call.answer()
+        return
+    if callback_data.action == "switch_group":
+        if group not in await repo.list_favorites(user.id):
+            await call.answer("Группы больше нет в избранном.", show_alert=True)
+            return
+        if not await repo.select_active_group(user.id, group):
+            await call.answer("Группа недоступна.", show_alert=True)
+            return
+        await on_select_stage(call, state, session, settings)
         return
     if callback_data.action == "subgroup":
         if callback_data.subgroup not in (0, 1, 2):
@@ -393,4 +438,24 @@ async def on_export_week_ics(
     data = build_week_ics(entries, group_name=group, week_number=week, week_monday=monday)
     await call.message.answer_document(
         BufferedInputFile(data, filename=f"{group}-{monday:%Y-%m-%d}.ics")
+    )
+
+
+@router.callback_query(MenuCB.filter(F.level == 8))
+async def on_export_week_png(
+    call: CallbackQuery, callback_data: MenuCB, session: AsyncSession
+) -> None:
+    await call.answer()
+    if not isinstance(call.message, Message):
+        return
+    user = await UserRepository(session).get(call.from_user.id)
+    group_name, week_num = callback_data.group, callback_data.week
+    entries = await ScheduleRepository(session).get_week_schedule(
+        group_name=group_name, week_number=week_num, subgroup=user.selected_subgroup if user else 0
+    )
+    png_bytes = await asyncio.to_thread(
+        render_week_png, entries, group_name=group_name, week_number=week_num
+    )
+    await call.message.answer_photo(
+        BufferedInputFile(png_bytes, filename=f"{group_name}_week{week_num}.png")
     )

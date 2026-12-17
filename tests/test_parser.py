@@ -7,7 +7,7 @@ import pytest
 from openpyxl import Workbook
 
 from sbt_bot.db import Base, ScheduleRepository, UserRepository, create_engine_and_sessionmaker
-from sbt_bot.db.models import ScheduleEntry
+from sbt_bot.db.models import Report, ScheduleEntry, StudyGroup, User
 from sbt_bot.db.repositories import ParsedLessonDTO
 from sbt_bot.parser.bsac_pdf import (
     BsacPdfScheduleSource,
@@ -416,4 +416,79 @@ async def test_sync_notifies_only_on_change() -> None:
     calls = bot.send_message.await_args_list
     assert sorted(call.kwargs["chat_id"] for call in calls) == [1, 2]
     assert all("СИ-391" in call.kwargs["text"] for call in calls)
+    await engine.dispose()
+
+
+async def test_admin_stats_and_ban() -> None:
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with factory() as session:
+        repo = UserRepository(session)
+        session.add_all([
+            User(id=1, selected_group="Б"),
+            User(id=2, selected_group="А"),
+            User(id=3, selected_group="Б"),
+            User(id=4),
+            StudyGroup(id=1, name="А", stage="ВО", course=1),
+            StudyGroup(name="Б", stage="ВО", course=1, is_active=False),
+            ScheduleEntry(
+                group_id=1, week_number=1, day_of_week=0, lesson_number=1,
+                time_range="8:00 - 9:40", subject="Физика",
+            ),
+        ])
+        session.add_all(
+            Report(id=i, user_id=1, group_name="Б", day_name="Среда") for i in range(1, 7)
+        )
+        await session.commit()
+        assert not await repo.set_ban(99, True)
+        assert await repo.set_ban(4, True)
+        assert await repo.is_banned(4)
+        stats = await repo.get_admin_stats()
+        assert stats["total_users"] == 4
+        assert stats["banned_users"] == 1
+        assert stats["active_groups"] == 1
+        assert stats["total_entries"] == 1
+        assert stats["top_groups"] == [("Б", 2), ("А", 1)]
+        assert [r.id for r in stats["recent_reports"]] == [6, 5, 4, 3, 2]
+        assert await repo.set_ban(4, False)
+        assert not await repo.is_banned(4)
+        assert (await repo.get_admin_stats())["banned_users"] == 0
+    await engine.dispose()
+
+
+async def test_phase6_repositories() -> None:
+    from sbt_bot.db import ChatBindingRepository, NoteRepository
+
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with factory() as session:
+        session.add(User(id=1))
+        await session.commit()
+        users = UserRepository(session)
+        assert await users.list_favorites(1) == []
+        assert await users.toggle_favorite(1, "А") == (True, ["А"])
+        await users.toggle_favorite(1, "Б")
+        await users.toggle_favorite(1, "В")
+        assert await users.toggle_favorite(1, "Г") == (False, ["А", "Б", "В"])
+        assert await users.toggle_favorite(1, "Б") == (False, ["А", "В"])
+        assert await users.list_favorites(1) == ["А", "В"]
+
+        chats = ChatBindingRepository(session)
+        assert await chats.get_chat_group(-1) is None
+        await chats.bind_chat(-1, "А")
+        await chats.bind_chat(-1, "Б")
+        assert await chats.get_chat_group(-1) == "Б"
+        assert await chats.unbind_chat(-1)
+        assert not await chats.unbind_chat(-1)
+
+        notes = NoteRepository(session)
+        await notes.upsert_note(1, "А", "Физика", "1")
+        await notes.upsert_note(1, "А", "Физика", "2")
+        assert await notes.list_notes_for_group(1, "А") == {"Физика": "2"}
+        assert await notes.list_notes_for_group(2, "А") == {}
+        assert await notes.list_notes_for_group(1, "Б") == {}
+        assert await notes.delete_note(1, "А", "Физика")
+        assert not await notes.delete_note(1, "А", "Физика")
     await engine.dispose()

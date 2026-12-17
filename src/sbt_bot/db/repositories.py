@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sbt_bot.db.models import Report, ScheduleEntry, StudyGroup, User
+from sbt_bot.db.models import ChatBinding, LessonNote, Report, ScheduleEntry, StudyGroup, User
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +27,26 @@ class ParsedLessonDTO:
 
 class UserRepository:
     """Async data-access methods for Telegram users."""
+
+    async def list_favorites(self, user_id: int) -> list[str]:
+        user = await self.get(user_id)
+        return user.favorite_groups.split(",") if user and user.favorite_groups else []
+
+    async def toggle_favorite(self, user_id: int, group_name: str) -> tuple[bool, list[str]]:
+        user = await self.get(user_id)
+        if user is None:
+            return False, []
+        favorites = await self.list_favorites(user_id)
+        added = group_name not in favorites
+        if not added:
+            favorites.remove(group_name)
+        elif len(favorites) >= 3 or not group_name or "," in group_name:
+            return False, favorites
+        else:
+            favorites.append(group_name)
+        user.favorite_groups = ",".join(favorites)
+        await self.session.commit()
+        return added, favorites
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -76,6 +96,17 @@ class UserRepository:
             user.selected_group = group_name
             await self.session.commit()
 
+    async def select_active_group(self, user_id: int, name: str) -> bool:
+        user = await self.get(user_id)
+        group = await self.session.scalar(select(StudyGroup).filter_by(name=name, is_active=True))
+        if not user or not group:
+            return False
+        user.selected_group = group.name
+        user.selected_stage = group.stage
+        user.selected_course = group.course
+        await self.session.commit()
+        return True
+
     async def set_subgroup(self, user_id: int, subgroup: int) -> None:
         if subgroup not in (0, 1, 2):
             raise ValueError("Invalid subgroup")
@@ -124,6 +155,29 @@ class UserRepository:
             User.digest_mode.in_(modes),
         )
         return list(await self.session.scalars(stmt))
+
+    async def get_admin_stats(self) -> dict[str, object]:
+        groups, entries = await ScheduleRepository(self.session).count_schedule_stats()
+        users = select(func.count(), func.count().filter(User.is_banned.is_(True))).select_from(
+            User
+        )
+        total, banned = (await self.session.execute(users)).one()
+        popular = (
+            select(User.selected_group, func.count())
+            .where(User.selected_group.is_not(None), User.selected_group != "")
+            .group_by(User.selected_group)
+            .order_by(func.count().desc(), User.selected_group)
+            .limit(5)
+        )
+        reports = select(Report).order_by(Report.created_at.desc(), Report.id.desc()).limit(5)
+        return {
+            "total_users": total,
+            "banned_users": banned,
+            "active_groups": groups,
+            "total_entries": entries,
+            "top_groups": [(name, count) for name, count in await self.session.execute(popular)],
+            "recent_reports": list(await self.session.scalars(reports)),
+        }
 
     async def is_banned(self, user_id: int) -> bool:
         stmt = select(User.is_banned).where(User.id == user_id)
@@ -369,3 +423,60 @@ class ReportRepository:
         self.session.add(report)
         await self.session.commit()
         return report
+
+
+class ChatBindingRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def bind_chat(self, chat_id: int, group_name: str) -> None:
+        await self.session.merge(ChatBinding(chat_id=chat_id, group_name=group_name))
+        await self.session.commit()
+
+    async def get_chat_group(self, chat_id: int) -> str | None:
+        binding = await self.session.get(ChatBinding, chat_id)
+        return binding.group_name if binding else None
+
+    async def unbind_chat(self, chat_id: int) -> bool:
+        binding = await self.session.get(ChatBinding, chat_id)
+        if binding is None:
+            return False
+        await self.session.delete(binding)
+        await self.session.commit()
+        return True
+
+
+class NoteRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def _find(self, user_id: int, group_name: str, subject: str) -> LessonNote | None:
+        return await self.session.scalar(
+            select(LessonNote).filter_by(user_id=user_id, group_name=group_name, subject=subject)
+        )
+
+    async def upsert_note(
+        self, user_id: int, group_name: str, subject: str, note_text: str
+    ) -> None:
+        note = await self._find(user_id, group_name, subject)
+        if note is None:
+            note = LessonNote(user_id=user_id, group_name=group_name, subject=subject)
+            self.session.add(note)
+        note.note_text = note_text
+        await self.session.commit()
+
+    async def delete_note(self, user_id: int, group_name: str, subject: str) -> bool:
+        note = await self._find(user_id, group_name, subject)
+        if note is None:
+            return False
+        await self.session.delete(note)
+        await self.session.commit()
+        return True
+
+    async def list_notes_for_group(self, user_id: int, group_name: str) -> dict[str, str]:
+        rows = await self.session.execute(
+            select(LessonNote.subject, LessonNote.note_text)
+            .filter_by(user_id=user_id, group_name=group_name)
+            .order_by(LessonNote.subject)
+        )
+        return dict(rows.all())

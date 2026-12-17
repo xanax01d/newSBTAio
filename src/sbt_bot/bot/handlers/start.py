@@ -16,7 +16,12 @@ from sbt_bot.bot.keyboards import (
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
-from sbt_bot.db.repositories import ScheduleRepository, UserRepository
+from sbt_bot.db.repositories import (
+    ChatBindingRepository,
+    NoteRepository,
+    ScheduleRepository,
+    UserRepository,
+)
 from sbt_bot.parser.service import ScheduleSyncService
 from sbt_bot.utils.formatting import (
     format_day_schedule,
@@ -64,9 +69,23 @@ async def cmd_start(
     await message.answer_photo(
         photo=FSInputFile(path=settings.picture_path(1), filename="First_step.png"),
         caption=caption,
-        reply_markup=stage_keyboard(stages, saved_group=user.selected_group),
+        reply_markup=stage_keyboard(
+            stages,
+            saved_group=user.selected_group,
+            favorites=await user_repo.list_favorites(user.id),
+        ),
     )
     await state.set_state(MenuStates.stage)
+
+
+async def _quick_group(
+    message: Message, session: AsyncSession, selected_group: str | None
+) -> str | None:
+    if message.chat.type in {"group", "supergroup"}:
+        bound = await ChatBindingRepository(session).get_chat_group(message.chat.id)
+        if bound:
+            return bound
+    return selected_group
 
 
 @router.message(Command("today", "tomorrow"))
@@ -79,7 +98,8 @@ async def cmd_quick_day(
         return
 
     user = await UserRepository(session).get(message.from_user.id)
-    if user is None or not user.selected_group:
+    group_name = await _quick_group(message, session, user.selected_group if user else None)
+    if not group_name:
         await message.answer("Сначала выберите группу через /start.")
         return
 
@@ -93,8 +113,8 @@ async def cmd_quick_day(
         note = get_current_lesson_status(now, tz_name=settings.timezone)
 
     entries = await ScheduleRepository(session).get_day_schedule(
-        subgroup=user.selected_subgroup,
-        group_name=user.selected_group,
+        subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
+        group_name=group_name,
         week_number=week_num,
         day_of_week=day_idx,
     )
@@ -103,17 +123,20 @@ async def cmd_quick_day(
         compact=user.compact_mode if user else False,
         day_of_week=day_idx,
         week_number=week_num,
-        group_name=user.selected_group,
+        group_name=group_name,
         note=note,
+        notes=await NoteRepository(session).list_notes_for_group(message.from_user.id, group_name)
+        if message.chat.type == "private"
+        else None,
         date_label=format_russian_date(now + timedelta(days=offset + int(shifted))),
     )
     await message.answer_photo(
         photo=FSInputFile(path=settings.picture_path(5)),
         caption=caption,
         reply_markup=schedule_day_keyboard(
-            stage=user.selected_stage or "ВО",
-            course=user.selected_course or 1,
-            group=user.selected_group,
+            stage=(user and user.selected_stage) or "ВО",
+            course=(user and user.selected_course) or 1,
+            group=group_name,
             current_week=week_num,
             current_day=day_idx,
         ),
@@ -130,27 +153,28 @@ async def cmd_quick_week(
         return
 
     user = await UserRepository(session).get(message.from_user.id)
-    if user is None or not user.selected_group:
+    group_name = await _quick_group(message, session, user.selected_group if user else None)
+    if not group_name:
         await message.answer("Сначала выберите группу через /start.")
         return
 
     week_num = get_current_week(tz_name=settings.timezone)
     entries = await ScheduleRepository(session).get_week_schedule(
-        subgroup=user.selected_subgroup,
-        group_name=user.selected_group,
+        subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
+        group_name=group_name,
         week_number=week_num,
     )
     text = format_week_schedule(
         entries,
         week_number=week_num,
-        group_name=user.selected_group,
+        group_name=group_name,
     )
     await message.answer(
         text=text,
         reply_markup=schedule_week_keyboard(
-            stage=user.selected_stage or "ВО",
-            course=user.selected_course or 1,
-            group=user.selected_group,
+            stage=(user and user.selected_stage) or "ВО",
+            course=(user and user.selected_course) or 1,
+            group=group_name,
             current_week=week_num,
         ),
     )
@@ -163,9 +187,14 @@ async def cmd_help(message: Message) -> None:
         "/start — главное меню и выбор группы\n"
         "/today — расписание на сегодня\n"
         "/tomorrow — расписание на завтра\n"
+        "/admin — панель администратора\n"
         "/week — расписание на текущую неделю\n"
         "/teacher Красюк — расписание преподавателя на текущую неделю\n"
         "/settings — подгруппа, уведомления и вид расписания\n"
+        "/bind группа — привязать группу к чату\n"
+        "/unbind — снять привязку\n"
+        "/note — личные заметки выбранной группы\n"
+        "/note предмет | текст — сохранить, без текста после | — удалить\n"
         "/help — справка"
     )
 
@@ -237,3 +266,66 @@ async def cmd_teacher(
             chunk = ""
         chunk += line
     await message.answer(chunk)
+
+
+@router.message(Command("bind", "unbind"))
+async def cmd_binding(message: Message, command: CommandObject, session: AsyncSession) -> None:
+    if message.chat.type not in {"group", "supergroup"}:
+        await message.answer("Эта команда доступна только в групповом чате.")
+        return
+    repo = ChatBindingRepository(session)
+    if command.command == "unbind":
+        removed = await repo.unbind_chat(message.chat.id)
+        await message.answer("Привязка снята." if removed else "Чат не привязан к группе.")
+        return
+
+    query = (command.args or "").strip()
+    if not query:
+        await message.answer("Укажите группу, например /bind СИ-391.")
+        return
+    matches = await ScheduleRepository(session).search_groups(query)
+    group = next((name for name in matches if name.casefold() == query.casefold()), None)
+    if not group:
+        await message.answer("Группа не найдена. Укажите полное название.")
+        return
+    await repo.bind_chat(message.chat.id, group)
+    await message.answer(f"Чат привязан к группе <b>{escape(group)}</b>.")
+
+
+@router.message(Command("note"))
+async def cmd_note(message: Message, command: CommandObject, session: AsyncSession) -> None:
+    if message.chat.type != "private" or not message.from_user:
+        await message.answer("Откройте личный чат с ботом для работы с заметками.")
+        return
+    user = await UserRepository(session).get(message.from_user.id)
+    if not user or not user.selected_group:
+        await message.answer("Сначала выберите группу через /start.")
+        return
+    group = user.selected_group
+    repo = NoteRepository(session)
+    args = (command.args or "").strip()
+    if not args:
+        notes = await repo.list_notes_for_group(user.id, group)
+        if not notes:
+            await message.answer("Заметок нет. Добавьте заметку командой /note предмет | текст.")
+            return
+        text = f"<b>Заметки для {escape(group)}</b>"
+        for subject, body in notes.items():
+            line = f"\n<b>{escape(subject)}</b> — {escape(body)}"
+            if len(text) + len(line) > 4000:
+                await message.answer(text)
+                text = ""
+            text += line
+        await message.answer(text)
+        return
+    subject, separator, body = args.partition("|")
+    subject, body = subject.strip(), body.strip()
+    if not separator or not subject or len(subject) > 256:
+        await message.answer("Формат: /note предмет | текст. Предмет — до 256 символов.")
+        return
+    if body:
+        await repo.upsert_note(user.id, group, subject, body)
+        await message.answer("Заметка сохранена.")
+    else:
+        removed = await repo.delete_note(user.id, group, subject)
+        await message.answer("Заметка удалена." if removed else "Заметка не найдена.")

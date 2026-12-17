@@ -13,6 +13,7 @@ def stage_keyboard(
     stages: Sequence[str],
     *,
     saved_group: str | None = None,
+    favorites: Sequence[str] = (),
 ) -> InlineKeyboardMarkup:
     """Build level 0 keyboard (education stage + quick actions if group is saved)."""
     builder = InlineKeyboardBuilder()
@@ -21,6 +22,12 @@ def stage_keyboard(
         builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
         builder.button(text="📆 Неделя", callback_data=QuickCB(action="week"))
         builder.button(text="⚙️ Настройки", callback_data=SettingsCB(action="open"))
+
+    if any(group != saved_group for group in favorites):
+        for group in favorites:
+            builder.button(
+                text=f"⭐ {group}", callback_data=SettingsCB(action="switch_group", group=group)
+            )
 
     stage_list = (
         list(stages)
@@ -74,7 +81,9 @@ def group_keyboard(
     return builder.as_markup()
 
 
-def day_keyboard(stage: str, course: int, group: str) -> InlineKeyboardMarkup:
+def day_keyboard(
+    stage: str, course: int, group: str, is_favorite: bool = False
+) -> InlineKeyboardMarkup:
     """Build level 3 keyboard (quick buttons + days of week)."""
     builder = InlineKeyboardBuilder()
     builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
@@ -89,6 +98,10 @@ def day_keyboard(stage: str, course: int, group: str) -> InlineKeyboardMarkup:
             ),
         )
 
+    builder.button(
+        text="⭐ Убрать из избранного" if is_favorite else "☆ В избранное",
+        callback_data=SettingsCB(action="fav", group=group),
+    )
     builder.button(
         text="⬅️ Назад",
         callback_data=MenuCB(level=2, stage=stage, course=course),
@@ -162,6 +175,10 @@ def schedule_week_keyboard(
         callback_data=MenuCB(level=6, stage=stage, course=course, group=group, week=current_week),
     )
     builder.button(
+        text="🖼 Картинкой",
+        callback_data=MenuCB(level=8, stage=stage, course=course, group=group, week=current_week),
+    )
+    builder.button(
         text="📊 Нагрузка",
         callback_data=MenuCB(level=7, stage=stage, course=course, group=group, week=current_week),
     )
@@ -170,7 +187,7 @@ def schedule_week_keyboard(
         text="⬅️ К выбору дня",
         callback_data=MenuCB(level=3, stage=stage, course=course, group=group),
     )
-    builder.adjust(4, 2, 3, 1)
+    builder.adjust(4, 2, 2, 2, 1)
     return builder.as_markup()
 
 

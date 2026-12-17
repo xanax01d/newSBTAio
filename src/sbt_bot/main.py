@@ -9,7 +9,13 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from redis.asyncio import Redis
 
 from sbt_bot.bot.digest import send_daily_digest
-from sbt_bot.bot.handlers import inline_router, menu_router, report_router, start_router
+from sbt_bot.bot.handlers import (
+    admin_router,
+    inline_router,
+    menu_router,
+    report_router,
+    start_router,
+)
 from sbt_bot.bot.middlewares import BanCheckMiddleware, DbSessionMiddleware
 from sbt_bot.config import Settings, load_settings
 from sbt_bot.db import create_engine_and_sessionmaker
@@ -49,7 +55,7 @@ async def run_bot(settings: Settings) -> None:
     )
     dp["sync_service"] = sync_service
 
-    dp.include_routers(start_router, menu_router, report_router, inline_router)
+    dp.include_routers(admin_router, start_router, menu_router, report_router, inline_router)
 
     scheduler = AsyncIOScheduler(timezone=settings.timezone)
     scheduler.add_job(

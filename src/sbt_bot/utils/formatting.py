@@ -14,20 +14,27 @@ def _format_subject(entry: ScheduleEntry) -> str:
     return f"{badge} {subject}" if badge else subject
 
 
-def _format_lesson_group(entries: Sequence[ScheduleEntry]) -> str:
+def _lesson_notes(entry: ScheduleEntry, notes: dict[str, str] | None) -> str:
+    subject = entry.subject.casefold()
+    return "".join(
+        f"\n📝 <i>{escape(text)}</i>"
+        for key, text in (notes or {}).items()
+        if key and key.casefold() in subject
+    )
+
+
+def _format_lesson_group(
+    entries: Sequence[ScheduleEntry], notes: dict[str, str] | None = None
+) -> str:
     first = entries[0]
     time_str = first.time_range or LESSON_TIMES.get(first.lesson_number, "")
     header = f"<b><i>{first.lesson_number} пара ({escape(time_str)})</i></b>"
 
-    if len(entries) == 1 and entries[0].subgroup == 0:
-        body = _format_subject(entries[0])
-        extra = _format_extra(entries[0])
-        return f"{header}\n{body}{extra}"
-
     parts = []
     for entry in entries:
         prefix = f"{entry.subgroup} п/г: " if entry.subgroup else ""
-        parts.append(f"{prefix}{_format_subject(entry)}{_format_extra(entry)}")
+        body = f"{prefix}{_format_subject(entry)}{_format_extra(entry)}"
+        parts.append(body + _lesson_notes(entry, notes))
     return f"{header}\n" + "\n".join(parts)
 
 
@@ -49,6 +56,7 @@ def format_day_schedule(
     compact: bool = False,
     note: str | None = None,
     date_label: str | None = None,
+    notes: dict[str, str] | None = None,
 ) -> str:
     """Format a single day's schedule as Telegram HTML."""
     day_title = DAYS_ACCUSATIVE[day_of_week]
@@ -72,14 +80,15 @@ def format_day_schedule(
             time = escape(entry.time_range or LESSON_TIMES.get(num, ""))
             room = f" (ауд. {escape(entry.auditorium)})" if entry.auditorium else ""
             prefix = f"{entry.subgroup} п/г: " if entry.subgroup else ""
-            lines.append(f"<b>{num}.</b> {time} — {prefix}{escape(entry.subject)}{room}")
+            body = f"<b>{num}.</b> {time} — {prefix}{escape(entry.subject)}{room}"
+            lines.append(body + _lesson_notes(entry, notes))
         return "\n".join(lines)
 
     by_lesson: dict[int, list[ScheduleEntry]] = defaultdict(list)
     for entry in entries:
         by_lesson[entry.lesson_number].append(entry)
 
-    blocks = [_format_lesson_group(by_lesson[num]) for num in sorted(by_lesson)]
+    blocks = [_format_lesson_group(by_lesson[num], notes) for num in sorted(by_lesson)]
     lines.append("\n\n".join(blocks))
     return "\n".join(lines)
 
