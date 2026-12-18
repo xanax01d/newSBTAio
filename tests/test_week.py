@@ -1,11 +1,13 @@
-from datetime import datetime
+from datetime import date, datetime
 
+from sbt_bot.utils.holidays import get_holiday_or_transfer
 from sbt_bot.utils.week import (
     format_russian_date,
     get_current_lesson_status,
     get_current_week,
     get_week_monday,
     resolve_day_and_week,
+    resolve_quick_day,
 )
 
 
@@ -51,3 +53,17 @@ def test_nearest_week_monday() -> None:
     assert format_russian_date(get_week_monday(1, now)) == "21 декабря"
     assert get_week_monday(4, now) == datetime(2026, 12, 14)
     assert get_week_monday(3, now) == datetime(2027, 1, 4)
+
+
+def test_holiday_or_transfer() -> None:
+    assert get_holiday_or_transfer(date(2026, 1, 2)) == ("Новый год", None)
+    assert get_holiday_or_transfer(date(2026, 4, 25)) == ("Перенос рабочего дня.", 0)
+    assert get_holiday_or_transfer(date(2026, 4, 24)) == (None, None)
+
+
+def test_quick_day_notes() -> None:
+    day, _, label, note = resolve_quick_day(datetime(2026, 4, 25, 8), 0, "Europe/Minsk")
+    assert day == 0 and label == "25 апреля"
+    assert note and "Перенос" in note and "Сейчас" in note
+    _, _, _, note = resolve_quick_day(datetime(2023, 12, 31), 0, "Europe/Minsk")
+    assert note and "Воскресенье" in note and "Новый год" in note

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -23,16 +23,15 @@ from sbt_bot.db.repositories import (
     UserRepository,
 )
 from sbt_bot.parser.service import ScheduleSyncService
+from sbt_bot.utils.campus import format_campuses_guide
 from sbt_bot.utils.formatting import (
     format_day_schedule,
     format_teacher_schedule,
     format_week_schedule,
 )
 from sbt_bot.utils.week import (
-    format_russian_date,
-    get_current_lesson_status,
-    get_current_week,
     resolve_day_and_week,
+    resolve_quick_day,
 )
 
 router = Router(name="start")
@@ -105,12 +104,7 @@ async def cmd_quick_day(
 
     offset = 1 if (message.text or "").startswith("/tomorrow") else 0
     now = datetime.now(ZoneInfo(settings.timezone))
-    day_idx, week_num, shifted = resolve_day_and_week(
-        offset_days=offset, dt=now, tz_name=settings.timezone
-    )
-    note = "Воскресенье — показано расписание на понедельник." if shifted else None
-    if offset == 0 and not shifted:
-        note = get_current_lesson_status(now, tz_name=settings.timezone)
+    day_idx, week_num, date_label, note = resolve_quick_day(now, offset, settings.timezone)
 
     entries = await ScheduleRepository(session).get_day_schedule(
         subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
@@ -128,7 +122,7 @@ async def cmd_quick_day(
         notes=await NoteRepository(session).list_notes_for_group(message.from_user.id, group_name)
         if message.chat.type == "private"
         else None,
-        date_label=format_russian_date(now + timedelta(days=offset + int(shifted))),
+        date_label=date_label,
     )
     await message.answer_photo(
         photo=FSInputFile(path=settings.picture_path(5)),
@@ -158,7 +152,7 @@ async def cmd_quick_week(
         await message.answer("Сначала выберите группу через /start.")
         return
 
-    week_num = get_current_week(tz_name=settings.timezone)
+    week_num = resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await ScheduleRepository(session).get_week_schedule(
         subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
         group_name=group_name,
@@ -180,11 +174,17 @@ async def cmd_quick_week(
     )
 
 
+@router.message(Command("campus"))
+async def cmd_campus(message: Message) -> None:
+    await message.answer(format_campuses_guide())
+
+
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await message.answer(
         "<b>Доступные команды:</b>\n"
         "/start — главное меню и выбор группы\n"
+        "/campus — адреса корпусов БГАС\n"
         "/today — расписание на сегодня\n"
         "/tomorrow — расписание на завтра\n"
         "/admin — панель администратора\n"
@@ -256,7 +256,7 @@ async def cmd_teacher(
     if not query:
         await message.answer("Укажите фамилию преподавателя, например /teacher Красюк.")
         return
-    week = get_current_week(tz_name=settings.timezone)
+    week = resolve_day_and_week(tz_name=settings.timezone)[1]
     rows = await ScheduleRepository(session).find_teacher_schedule(query, week_number=week)
     text = format_teacher_schedule(rows, query=query, week_number=week)
     chunk = ""

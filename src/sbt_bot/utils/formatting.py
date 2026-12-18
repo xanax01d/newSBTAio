@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from html import escape
 
 from sbt_bot.db.models import ScheduleEntry
+from sbt_bot.utils.campus import format_campus_footer
 from sbt_bot.utils.week import DAYS_ACCUSATIVE, DAYS_OF_WEEK, LESSON_TIMES
 
 _BADGES = {"ЛК": "🟢 ЛК", "ПЗ": "🔵 ПЗ", "ЛР": "🟣 ЛР", "Ф": "🟡 Ф", "ЛК/ПЗ": "⚪️ ЛК/ПЗ"}
@@ -82,14 +83,16 @@ def format_day_schedule(
             prefix = f"{entry.subgroup} п/г: " if entry.subgroup else ""
             body = f"<b>{num}.</b> {time} — {prefix}{escape(entry.subject)}{room}"
             lines.append(body + _lesson_notes(entry, notes))
-        return "\n".join(lines)
+    else:
+        by_lesson: dict[int, list[ScheduleEntry]] = defaultdict(list)
+        for entry in entries:
+            by_lesson[entry.lesson_number].append(entry)
 
-    by_lesson: dict[int, list[ScheduleEntry]] = defaultdict(list)
-    for entry in entries:
-        by_lesson[entry.lesson_number].append(entry)
+        blocks = [_format_lesson_group(by_lesson[num], notes) for num in sorted(by_lesson)]
+        lines.append("\n\n".join(blocks))
 
-    blocks = [_format_lesson_group(by_lesson[num], notes) for num in sorted(by_lesson)]
-    lines.append("\n\n".join(blocks))
+    if footer := format_campus_footer(entries):
+        lines.extend(["", footer])
     return "\n".join(lines)
 
 

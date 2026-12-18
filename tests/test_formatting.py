@@ -1,4 +1,5 @@
 from sbt_bot.db.models import ScheduleEntry
+from sbt_bot.utils.campus import format_campuses_guide, resolve_campus_hint
 from sbt_bot.utils.formatting import (
     format_day_schedule,
     format_week_schedule,
@@ -122,3 +123,27 @@ def test_day_schedule_personal_notes() -> None:
         )
         assert "\n📝 <i>сдать РГР</i>" in text
         assert "лишнее" not in text
+
+
+def test_day_campus_footer() -> None:
+    entries = [
+        ScheduleEntry(lesson_number=i, subgroup=0, subject="Физика", auditorium=room)
+        for i, room in enumerate(["301 к.2", "205 корп. 2", "с/з"], 1)
+    ]
+    for compact in (True, False):
+        text = format_day_schedule(
+            entries, day_of_week=0, week_number=1, group_name="СИ-391", compact=compact
+        )
+        assert text.count("📍") == 2
+        assert text.endswith("📍 к.2: ул. П. Бровки, 14\n📍 с/з: ул. Ф. Скорины, 8/2")
+
+
+def test_campuses_guide() -> None:
+    guide = format_campuses_guide()
+    assert "Корпус №1 — ул. Ф. Скорины, 8/2" in guide
+    assert "Корпус №2 — ул. П. Бровки, 14" in guide
+    assert "Спортивный зал — ул. Ф. Скорины, 8/2" in guide
+    assert resolve_campus_hint("301 к1") == "Корпус №1 — ул. Ф. Скорины, 8/2"
+    assert resolve_campus_hint("К2") == "Корпус №2 — ул. П. Бровки, 14"
+    assert resolve_campus_hint("301") is None
+    assert resolve_campus_hint(None) is None

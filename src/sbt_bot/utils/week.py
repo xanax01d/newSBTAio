@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from sbt_bot.utils.holidays import get_holiday_or_transfer
+
 DAYS_OF_WEEK: tuple[str, ...] = (
     "Понедельник",
     "Вторник",
@@ -130,3 +132,21 @@ def get_week_monday(
         if get_current_week(candidate, tz_name=tz_name) == week_number:
             return candidate
     raise ValueError("No matching academic week")
+
+
+def resolve_quick_day(now: datetime, offset: int, tz_name: str) -> tuple[int, int, str, str | None]:
+    day_idx, week_num, shifted = resolve_day_and_week(offset_days=offset, dt=now, tz_name=tz_name)
+    target = now + timedelta(days=offset + int(shifted))
+    holiday_note, override_day = get_holiday_or_transfer(target.date())
+    if override_day is not None:
+        day_idx = override_day
+    notes = []
+    if shifted:
+        notes.append("Воскресенье — показано расписание на понедельник.")
+    if holiday_note:
+        notes.append(holiday_note)
+    if offset == 0 and not shifted:
+        status = get_current_lesson_status(now, tz_name=tz_name)
+        if status:
+            notes.append(status)
+    return day_idx, week_num, format_russian_date(target), "\n".join(notes) or None

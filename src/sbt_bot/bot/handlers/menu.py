@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -31,11 +31,9 @@ from sbt_bot.utils.formatting import (
 from sbt_bot.utils.ical import build_week_ics
 from sbt_bot.utils.image_card import render_week_png
 from sbt_bot.utils.week import (
-    format_russian_date,
-    get_current_lesson_status,
-    get_current_week,
     get_week_monday,
     resolve_day_and_week,
+    resolve_quick_day,
 )
 
 router = Router(name="menu")
@@ -196,7 +194,7 @@ async def on_show_day_schedule(
         await call.answer("Сначала выберите группу.", show_alert=True)
         return
 
-    week_num = callback_data.week or get_current_week(tz_name=settings.timezone)
+    week_num = callback_data.week or resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await sched_repo.get_day_schedule(
         subgroup=user.selected_subgroup if user else 0,
         group_name=group_name,
@@ -250,12 +248,7 @@ async def on_quick_day(
 
     offset = 1 if callback_data.action == "tomorrow" else 0
     now = datetime.now(ZoneInfo(settings.timezone))
-    day_idx, week_num, shifted = resolve_day_and_week(
-        offset_days=offset, dt=now, tz_name=settings.timezone
-    )
-    note = "Воскресенье — показано расписание на понедельник." if shifted else None
-    if offset == 0 and not shifted:
-        note = get_current_lesson_status(now, tz_name=settings.timezone)
+    day_idx, week_num, date_label, note = resolve_quick_day(now, offset, settings.timezone)
 
     entries = await ScheduleRepository(session).get_day_schedule(
         subgroup=user.selected_subgroup,
@@ -275,7 +268,7 @@ async def on_quick_day(
         week_number=week_num,
         group_name=user.selected_group,
         note=note,
-        date_label=format_russian_date(now + timedelta(days=offset + int(shifted))),
+        date_label=date_label,
     )
 
     with suppress(TelegramBadRequest):
@@ -329,7 +322,7 @@ async def on_show_week_schedule(
         stage = user.selected_stage or "ВО"
         course = user.selected_course or 1
 
-    week_num = callback_data.week or get_current_week(tz_name=settings.timezone)
+    week_num = callback_data.week or resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await ScheduleRepository(session).get_week_schedule(
         subgroup=user.selected_subgroup if user else 0,
         group_name=group_name,
@@ -426,7 +419,7 @@ async def on_export_week_ics(
         return
     user = await UserRepository(session).get(call.from_user.id)
     group = callback_data.group
-    week = callback_data.week
+    week = callback_data.week or resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await ScheduleRepository(session).get_week_schedule(
         group_name=group, week_number=week, subgroup=user.selected_subgroup if user else 0
     )
