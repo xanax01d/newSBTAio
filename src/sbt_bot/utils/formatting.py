@@ -2,7 +2,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from html import escape
 
-from sbt_bot.db.models import ScheduleEntry
+from sbt_bot.db.models import ScheduleEntry, SessionEntry
 from sbt_bot.utils.campus import format_campus_footer
 from sbt_bot.utils.week import DAYS_ACCUSATIVE, DAYS_OF_WEEK, LESSON_TIMES
 
@@ -177,3 +177,18 @@ def format_workload_summary(
         f"📊 <b>Нагрузка · {escape(group_name)} · {week_number} неделя</b>\n\n"
         f"Всего пар: {len(entries)}\nУчебных дней: {len(days)}\nОкна: {gaps}\n\n{breakdown}"
     )
+
+
+def format_session_schedule(entries: Sequence[SessionEntry], *, group_name: str) -> str:
+    lines = [f"📚 <b>Сессия · {escape(group_name)}</b>"]
+    if not entries:
+        lines.append("Расписание сессии для этой группы пока не найдено.")
+    for entry in entries:
+        lines.append(
+            f"\n<b>{escape(entry.event_date)} {escape(entry.event_time)}</b> "
+            f"{escape(entry.kind)} — {escape(entry.subject)}"
+        )
+        details = [entry.teacher, f"ауд. {entry.auditorium}" if entry.auditorium else None]
+        if any(details):
+            lines.append(", ".join(escape(item) for item in details if item))
+    return "\n".join(lines)

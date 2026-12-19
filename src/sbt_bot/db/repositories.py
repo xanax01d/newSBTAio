@@ -1,10 +1,19 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sbt_bot.db.models import ChatBinding, LessonNote, Report, ScheduleEntry, StudyGroup, User
+from sbt_bot.db.models import (
+    ChatBinding,
+    LessonNote,
+    Report,
+    ScheduleEntry,
+    SessionEntry,
+    StudyGroup,
+    User,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -480,3 +489,36 @@ class NoteRepository:
             .order_by(LessonNote.subject)
         )
         return dict(rows.all())
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedSessionDTO:
+    group_name: str
+    kind: str
+    event_date: str
+    event_time: str
+    subject: str
+    teacher: str | None = None
+    auditorium: str | None = None
+
+
+class SessionRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def replace_session_entries(self, entries: Sequence[ParsedSessionDTO]) -> int:
+        await self.session.execute(delete(SessionEntry))
+        self.session.add_all(SessionEntry(**asdict(entry)) for entry in entries)
+        await self.session.commit()
+        return len(entries)
+
+    async def get_group_session(self, group_name: str) -> list[SessionEntry]:
+        group = group_name.strip().upper().replace("-", "").replace(" ", "")
+        query = select(SessionEntry).where(
+            SessionEntry.group_name.in_([group, f"{group[:-3]}-{group[-3:]}"])
+        )
+        rows = await self.session.scalars(query)
+        return sorted(
+            rows,
+            key=lambda row: (datetime.strptime(row.event_date, "%d.%m.%Y"), row.event_time),
+        )

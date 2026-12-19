@@ -1,12 +1,20 @@
 from datetime import datetime
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
+from zipfile import ZipFile
 
 import httpx
 import pytest
 from openpyxl import Workbook
 
-from sbt_bot.db import Base, ScheduleRepository, UserRepository, create_engine_and_sessionmaker
+from sbt_bot.db import (
+    Base,
+    ParsedSessionDTO,
+    ScheduleRepository,
+    SessionRepository,
+    UserRepository,
+    create_engine_and_sessionmaker,
+)
 from sbt_bot.db.models import Report, ScheduleEntry, StudyGroup, User
 from sbt_bot.db.repositories import ParsedLessonDTO
 from sbt_bot.parser.bsac_pdf import (
@@ -17,6 +25,7 @@ from sbt_bot.parser.bsac_pdf import (
     normalize_group_name,
     parse_lesson_details,
 )
+from sbt_bot.parser.bsac_session import parse_session_docx_bytes
 from sbt_bot.parser.bsac_xls import BsacXlsScheduleSource, parse_xls_bytes
 from sbt_bot.parser.bsac_xlsx import BsacXlsxScheduleSource, parse_xlsx_bytes
 from sbt_bot.parser.service import ScheduleSyncService
@@ -492,3 +501,71 @@ async def test_phase6_repositories() -> None:
         assert await notes.delete_note(1, "А", "Физика")
         assert not await notes.delete_note(1, "А", "Физика")
     await engine.dispose()
+
+
+def test_parse_session_docx_bytes() -> None:
+    xml = """
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body><w:tbl>
+        <w:tr>
+          <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>
+            <w:p><w:r><w:t>ИП</w:t></w:r><w:r><w:t>591</w:t></w:r></w:p>
+          </w:tc>
+          <w:tc><w:p><w:r><w:t>си - 591</w:t></w:r></w:p></w:tc>
+        </w:tr>
+        <w:tr>
+          <w:tc><w:p><w:r><w:t>25.06.2026 г09.55 ЭКЗАМЕН,Философия, Христина Л.Ф., ауд. 218</w:t>
+          </w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>24.06.2026 г09.55 консультация,Философия</w:t></w:r></w:p></w:tc>
+          <w:tc><w:p><w:r><w:t>01.07.2026 г. 8:00 зачет, История</w:t></w:r></w:p></w:tc>
+        </w:tr>
+      </w:tbl></w:body>
+    </w:document>
+    """
+    stream = BytesIO()
+    with ZipFile(stream, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    assert parse_session_docx_bytes(stream.getvalue()) == [
+        ParsedSessionDTO(
+            "ИП591", "Экзамен", "25.06.2026", "09:55", "Философия", "Христина Л.Ф.", "218"
+        ),
+        ParsedSessionDTO("ИП591", "Консультация", "24.06.2026", "09:55", "Философия"),
+        ParsedSessionDTO("СИ-591", "Зачёт", "01.07.2026", "08:00", "История"),
+    ]
+
+
+async def test_session_repository() -> None:
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            repo = SessionRepository(session)
+            exam = ParsedSessionDTO("ИП591", "Экзамен", "01.07.2026", "09:55", "Философия")
+            credit = ParsedSessionDTO("ИП591", "Зачёт", "25.06.2026", "08:00", "История")
+            other = ParsedSessionDTO("СИ591", "Экзамен", "25.06.2026", "08:00", "Физика")
+            assert await repo.replace_session_entries([exam, other, credit]) == 3
+            rows = await repo.get_group_session("ип-591")
+            assert [row.kind for row in rows] == ["Зачёт", "Экзамен"]
+            await repo.replace_session_entries([other])
+            assert await repo.get_group_session("ИП591") == []
+    finally:
+        await engine.dispose()
+
+
+async def test_session_sync_without_lessons_preserves_last_success() -> None:
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        exam = ParsedSessionDTO("ИП591", "Экзамен", "01.07.2026", "09:55", "Философия")
+        source = AsyncMock()
+        source.fetch_entries.side_effect = [[exam], [], ValueError("Invalid document")]
+        service = ScheduleSyncService(sources=[], session_factory=factory, session_source=source)
+        for _ in range(3):
+            assert await service.sync_all() == (0, 0)
+            async with factory() as session:
+                rows = await SessionRepository(session).get_group_session("ИП591")
+                assert [row.subject for row in rows] == ["Философия"]
+    finally:
+        await engine.dispose()

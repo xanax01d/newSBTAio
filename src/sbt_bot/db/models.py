@@ -151,3 +151,16 @@ class LessonNote(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+
+
+class SessionEntry(Base):
+    __tablename__ = "session_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_name: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    event_date: Mapped[str] = mapped_column(String(32))
+    event_time: Mapped[str] = mapped_column(String(16))
+    subject: Mapped[str] = mapped_column(Text)
+    teacher: Mapped[str | None] = mapped_column(String(128))
+    auditorium: Mapped[str | None] = mapped_column(String(64))

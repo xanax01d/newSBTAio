@@ -89,6 +89,7 @@ def day_keyboard(
     builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
     builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
     builder.button(text="📆 Неделя", callback_data=QuickCB(action="week"))
+    builder.button(text="📚 Сессия", callback_data=QuickCB(action="session"))
 
     for idx, day_name in enumerate(DAYS_OF_WEEK):
         builder.button(
@@ -106,7 +107,7 @@ def day_keyboard(
         text="⬅️ Назад",
         callback_data=MenuCB(level=2, stage=stage, course=course),
     )
-    builder.adjust(3, 2, 2, 2, 1)
+    builder.adjust(2, 2, 2, 2, 2, 1)
     return builder.as_markup()
 
 
@@ -212,3 +213,11 @@ def settings_keyboard(
         builder.button(text=label, callback_data=SettingsCB(action=action))
     builder.button(text="⬅️ Назад", callback_data=MenuCB(level=0))
     return builder.adjust(3, 1).as_markup()
+
+
+def utility_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🏠 В меню", callback_data=MenuCB(level=0))
+    builder.button(text="✖️ Скрыть", callback_data=QuickCB(action="close"))
+    builder.adjust(2)
+    return builder.as_markup()

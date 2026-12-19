@@ -5,6 +5,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.redis import RedisStorage
+from aiogram.types import BotCommand
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from redis.asyncio import Redis
 
@@ -22,6 +23,7 @@ from sbt_bot.db import create_engine_and_sessionmaker
 from sbt_bot.logging_setup import setup_logging
 from sbt_bot.parser import (
     BsacPdfScheduleSource,
+    BsacSessionSource,
     BsacXlsScheduleSource,
     BsacXlsxScheduleSource,
     ScheduleSyncService,
@@ -50,6 +52,7 @@ async def run_bot(settings: Settings) -> None:
     xls_source = BsacXlsScheduleSource(stage_urls={"ССО Дневное": settings.bsac_sso_url})
     sync_service = ScheduleSyncService(
         bot=bot,
+        session_source=BsacSessionSource(),
         sources=[pdf_source, xls_source, xlsx_source],
         session_factory=session_factory,
     )
@@ -86,6 +89,20 @@ async def run_bot(settings: Settings) -> None:
 
     try:
         await bot.delete_webhook(drop_pending_updates=True)
+        await bot.set_my_commands([
+            BotCommand(command="start", description="Выбрать группу"),
+            BotCommand(command="today", description="Пары сегодня"),
+            BotCommand(command="tomorrow", description="Пары завтра"),
+            BotCommand(command="week", description="Расписание на неделю"),
+            BotCommand(command="session", description="Экзамены и зачёты"),
+            BotCommand(command="teacher", description="Поиск по преподавателю"),
+            BotCommand(command="bells", description="Расписание звонков"),
+            BotCommand(command="campus", description="Адреса корпусов"),
+            BotCommand(command="settings", description="Настройки расписания"),
+            BotCommand(command="note", description="Личные заметки"),
+            BotCommand(command="bind", description="Привязать группу к чату"),
+            BotCommand(command="help", description="Справка"),
+        ])
         logger.info("Starting bot polling...")
         await dp.start_polling(bot)
     finally:

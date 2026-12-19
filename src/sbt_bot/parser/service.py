@@ -5,8 +5,14 @@ from html import escape
 from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sbt_bot.db.repositories import ParsedLessonDTO, ScheduleRepository, UserRepository
+from sbt_bot.db.repositories import (
+    ParsedLessonDTO,
+    ScheduleRepository,
+    SessionRepository,
+    UserRepository,
+)
 from sbt_bot.parser.base import ScheduleSource
+from sbt_bot.parser.bsac_session import BsacSessionSource
 
 logger = logging.getLogger(__name__)
 
@@ -19,14 +25,25 @@ class ScheduleSyncService:
         *,
         sources: Sequence[ScheduleSource],
         session_factory: async_sessionmaker[AsyncSession],
+        session_source: BsacSessionSource | None = None,
         bot: Bot | None = None,
     ) -> None:
+        self.session_source = session_source
         self.bot = bot
         self.sources = sources
         self.session_factory = session_factory
 
     async def sync_all(self) -> tuple[int, int]:
         """Fetch lessons from all sources and atomically update the database."""
+        if self.session_source is not None:
+            try:
+                events = await self.session_source.fetch_entries()
+                if events:
+                    async with self.session_factory() as session:
+                        await SessionRepository(session).replace_session_entries(events)
+            except Exception:
+                logger.exception("Session schedule sync failed")
+
         collected: list[ParsedLessonDTO] = []
         for source in self.sources:
             try:

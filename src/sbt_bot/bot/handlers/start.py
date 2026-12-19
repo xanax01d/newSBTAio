@@ -13,6 +13,7 @@ from sbt_bot.bot.keyboards import (
     schedule_week_keyboard,
     settings_keyboard,
     stage_keyboard,
+    utility_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
@@ -20,16 +21,19 @@ from sbt_bot.db.repositories import (
     ChatBindingRepository,
     NoteRepository,
     ScheduleRepository,
+    SessionRepository,
     UserRepository,
 )
 from sbt_bot.parser.service import ScheduleSyncService
 from sbt_bot.utils.campus import format_campuses_guide
 from sbt_bot.utils.formatting import (
     format_day_schedule,
+    format_session_schedule,
     format_teacher_schedule,
     format_week_schedule,
 )
 from sbt_bot.utils.week import (
+    LESSON_TIMES,
     resolve_day_and_week,
     resolve_quick_day,
 )
@@ -176,7 +180,7 @@ async def cmd_quick_week(
 
 @router.message(Command("campus"))
 async def cmd_campus(message: Message) -> None:
-    await message.answer(format_campuses_guide())
+    await message.answer(format_campuses_guide(), reply_markup=utility_keyboard())
 
 
 @router.message(Command("help"))
@@ -184,6 +188,8 @@ async def cmd_help(message: Message) -> None:
     await message.answer(
         "<b>Доступные команды:</b>\n"
         "/start — главное меню и выбор группы\n"
+        "/bells — звонки и перемены\n"
+        "/session [группа] — экзамены, консультации и зачёты\n"
         "/campus — адреса корпусов БГАС\n"
         "/today — расписание на сегодня\n"
         "/tomorrow — расписание на завтра\n"
@@ -265,7 +271,7 @@ async def cmd_teacher(
             await message.answer(chunk)
             chunk = ""
         chunk += line
-    await message.answer(chunk)
+    await message.answer(chunk, reply_markup=utility_keyboard())
 
 
 @router.message(Command("bind", "unbind"))
@@ -295,11 +301,17 @@ async def cmd_binding(message: Message, command: CommandObject, session: AsyncSe
 @router.message(Command("note"))
 async def cmd_note(message: Message, command: CommandObject, session: AsyncSession) -> None:
     if message.chat.type != "private" or not message.from_user:
-        await message.answer("Откройте личный чат с ботом для работы с заметками.")
+        await message.answer(
+            "Откройте личный чат с ботом для работы с заметками.",
+            reply_markup=utility_keyboard(),
+        )
         return
     user = await UserRepository(session).get(message.from_user.id)
     if not user or not user.selected_group:
-        await message.answer("Сначала выберите группу через /start.")
+        await message.answer(
+            "Сначала выберите группу через /start.",
+            reply_markup=utility_keyboard(),
+        )
         return
     group = user.selected_group
     repo = NoteRepository(session)
@@ -307,7 +319,10 @@ async def cmd_note(message: Message, command: CommandObject, session: AsyncSessi
     if not args:
         notes = await repo.list_notes_for_group(user.id, group)
         if not notes:
-            await message.answer("Заметок нет. Добавьте заметку командой /note предмет | текст.")
+            await message.answer(
+                "Заметок нет. Добавьте заметку командой /note предмет | текст.",
+                reply_markup=utility_keyboard(),
+            )
             return
         text = f"<b>Заметки для {escape(group)}</b>"
         for subject, body in notes.items():
@@ -316,16 +331,52 @@ async def cmd_note(message: Message, command: CommandObject, session: AsyncSessi
                 await message.answer(text)
                 text = ""
             text += line
-        await message.answer(text)
+        await message.answer(text, reply_markup=utility_keyboard())
         return
     subject, separator, body = args.partition("|")
     subject, body = subject.strip(), body.strip()
     if not separator or not subject or len(subject) > 256:
-        await message.answer("Формат: /note предмет | текст. Предмет — до 256 символов.")
+        await message.answer(
+            "Формат: /note предмет | текст. Предмет — до 256 символов.",
+            reply_markup=utility_keyboard(),
+        )
         return
     if body:
         await repo.upsert_note(user.id, group, subject, body)
-        await message.answer("Заметка сохранена.")
+        await message.answer("Заметка сохранена.", reply_markup=utility_keyboard())
     else:
         removed = await repo.delete_note(user.id, group, subject)
-        await message.answer("Заметка удалена." if removed else "Заметка не найдена.")
+        await message.answer(
+            "Заметка удалена." if removed else "Заметка не найдена.",
+            reply_markup=utility_keyboard(),
+        )
+
+
+@router.message(Command("bells"))
+async def cmd_bells(message: Message) -> None:
+    lines = ["🔔 <b>Расписание звонков</b>"]
+    previous_end = None
+    for number, interval in LESSON_TIMES.items():
+        start, end = interval.split(" - ")
+        if previous_end:
+            gap = datetime.strptime(start, "%H:%M") - previous_end
+            lines.append(f"Перемена — {gap.seconds // 60} мин")
+        lines.append(f"<b>{number} пара</b> · {interval}")
+        previous_end = datetime.strptime(end, "%H:%M")
+    await message.answer("\n".join(lines), reply_markup=utility_keyboard())
+
+
+@router.message(Command("session"))
+async def cmd_session(message: Message, command: CommandObject, session: AsyncSession) -> None:
+    group = (command.args or "").strip().upper()
+    if not group and message.from_user:
+        user = await UserRepository(session).get(message.from_user.id)
+        group = await _quick_group(message, session, user.selected_group if user else None)
+    if not group or len(group) > 32:
+        await message.answer("Выберите группу через /start или введите /session ИП591.")
+        return
+    entries = await SessionRepository(session).get_group_session(group)
+    await message.answer(
+        format_session_schedule(entries, group_name=group),
+        reply_markup=utility_keyboard(),
+    )

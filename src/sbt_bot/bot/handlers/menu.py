@@ -19,12 +19,19 @@ from sbt_bot.bot.keyboards import (
     schedule_week_keyboard,
     settings_keyboard,
     stage_keyboard,
+    utility_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
 from sbt_bot.config import Settings
-from sbt_bot.db.repositories import NoteRepository, ScheduleRepository, UserRepository
+from sbt_bot.db.repositories import (
+    NoteRepository,
+    ScheduleRepository,
+    SessionRepository,
+    UserRepository,
+)
 from sbt_bot.utils.formatting import (
     format_day_schedule,
+    format_session_schedule,
     format_week_schedule,
     format_workload_summary,
 )
@@ -46,7 +53,7 @@ async def on_select_stage(
     session: AsyncSession,
     settings: Settings,
 ) -> None:
-    if call.message is None:
+    if not isinstance(call.message, Message):
         return
 
     user_repo = UserRepository(session)
@@ -66,18 +73,22 @@ async def on_select_stage(
             "Используйте быстрые кнопки или выберите ступень образования:"
         )
 
-    with suppress(TelegramBadRequest):
-        await call.message.edit_media(
-            media=InputMediaPhoto(
-                media=FSInputFile(path=settings.picture_path(1), filename="First_step.png"),
-                caption=caption,
-            ),
-            reply_markup=stage_keyboard(
-                stages,
-                saved_group=user.selected_group,
-                favorites=await user_repo.list_favorites(user.id),
-            ),
-        )
+    photo = FSInputFile(path=settings.picture_path(1), filename="First_step.png")
+    markup = stage_keyboard(
+        stages,
+        saved_group=user.selected_group,
+        favorites=await user_repo.list_favorites(user.id),
+    )
+    if call.message.photo:
+        with suppress(TelegramBadRequest):
+            await call.message.edit_media(
+                media=InputMediaPhoto(media=photo, caption=caption),
+                reply_markup=markup,
+            )
+    else:
+        await call.message.answer_photo(photo=photo, caption=caption, reply_markup=markup)
+        with suppress(TelegramBadRequest):
+            await call.message.delete()
     await state.set_state(MenuStates.stage)
     await call.answer()
 
@@ -452,3 +463,19 @@ async def on_export_week_png(
     await call.message.answer_photo(
         BufferedInputFile(png_bytes, filename=f"{group_name}_week{week_num}.png")
     )
+
+
+@router.callback_query(QuickCB.filter(F.action == "session"))
+async def on_quick_session(call: CallbackQuery, session: AsyncSession) -> None:
+    user = await UserRepository(session).get(call.from_user.id)
+    if not user or not user.selected_group:
+        await call.answer("Выберите группу через /start.", show_alert=True)
+        return
+    await call.answer()
+    if isinstance(call.message, Message):
+        group = user.selected_group
+        entries = await SessionRepository(session).get_group_session(group)
+        await call.message.answer(
+            format_session_schedule(entries, group_name=group),
+            reply_markup=utility_keyboard(),
+        )
