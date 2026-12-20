@@ -2,6 +2,7 @@ from sbt_bot.db.models import ScheduleEntry
 from sbt_bot.utils.campus import format_campuses_guide, resolve_campus_hint
 from sbt_bot.utils.formatting import (
     format_day_schedule,
+    format_teacher_day_schedule,
     format_week_schedule,
     format_workload_summary,
 )
@@ -147,3 +148,18 @@ def test_campuses_guide() -> None:
     assert resolve_campus_hint("К2") == "Корпус №2 — ул. П. Бровки, 14"
     assert resolve_campus_hint("301") is None
     assert resolve_campus_hint(None) is None
+
+
+def test_format_teacher_day_schedule() -> None:
+    entry = ScheduleEntry(
+        lesson_number=2, time_range="9:55", subject="Физика", subgroup=1, auditorium="301"
+    )
+    text = format_teacher_day_schedule(
+        [(entry, "А&Б")], query="<Иванов>", day_of_week=0, week_number=2,
+        date_label="12.10", note="Перенос <1>",
+    )
+    assert "&lt;Иванов&gt;" in text and "Понедельник" in text and "12.10" in text
+    assert "Перенос &lt;1&gt;" in text and "А&amp;Б (1 п/г)" in text
+    assert "Физика" in text and "301" in text and "9:55" in text
+    empty = format_teacher_day_schedule([], query="Иванов", day_of_week=1, week_number=1)
+    assert "Вторник" in empty and "Занятий не найдено." in empty

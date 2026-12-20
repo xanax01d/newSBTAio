@@ -2,7 +2,7 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
-from aiogram import Router
+from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import FSInputFile, Message
@@ -16,6 +16,7 @@ from sbt_bot.bot.keyboards import (
     utility_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
+from sbt_bot.bot.teacher import teacher_schedule_text
 from sbt_bot.config import Settings
 from sbt_bot.db.repositories import (
     ChatBindingRepository,
@@ -63,7 +64,9 @@ async def cmd_start(
     stages = await sched_repo.list_stages()
 
     caption = "<b>Выберите ступень образования:</b>"
-    if user.selected_group:
+    if user.role == "teacher" and user.teacher_name:
+        caption = f"👨‍🏫 Расписание преподавателя: <b>{escape(user.teacher_name)}</b>"
+    elif user.selected_group:
         caption = (
             f"Ваша сохранённая группа: <b>{escape(user.selected_group)}</b>\n"
             "Используйте быстрые кнопки или выберите другую ступень образования:"
@@ -75,6 +78,7 @@ async def cmd_start(
         reply_markup=stage_keyboard(
             stages,
             saved_group=user.selected_group,
+            teacher_mode=user.role == "teacher",
             favorites=await user_repo.list_favorites(user.id),
         ),
     )
@@ -101,14 +105,21 @@ async def cmd_quick_day(
         return
 
     user = await UserRepository(session).get(message.from_user.id)
-    group_name = await _quick_group(message, session, user.selected_group if user else None)
-    if not group_name:
-        await message.answer("Сначала выберите группу через /start.")
-        return
-
+    bound = await _quick_group(message, session, None)
     offset = 1 if (message.text or "").startswith("/tomorrow") else 0
     now = datetime.now(ZoneInfo(settings.timezone))
     day_idx, week_num, date_label, note = resolve_quick_day(now, offset, settings.timezone)
+
+    if not bound and user and user.role == "teacher" and user.teacher_name:
+        text = await teacher_schedule_text(
+            session, user.teacher_name, week_num, day_idx, date_label, note
+        )
+        await message.answer(text, reply_markup=utility_keyboard())
+        return
+    group_name = bound or (user.selected_group if user else None)
+    if not group_name:
+        await message.answer("Сначала выберите группу через /start.")
+        return
 
     entries = await ScheduleRepository(session).get_day_schedule(
         subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
@@ -151,12 +162,17 @@ async def cmd_quick_week(
         return
 
     user = await UserRepository(session).get(message.from_user.id)
-    group_name = await _quick_group(message, session, user.selected_group if user else None)
+    bound = await _quick_group(message, session, None)
+    week_num = resolve_day_and_week(tz_name=settings.timezone)[1]
+    if not bound and user and user.role == "teacher" and user.teacher_name:
+        text = await teacher_schedule_text(session, user.teacher_name, week_num)
+        await message.answer(text, reply_markup=utility_keyboard())
+        return
+    group_name = bound or (user.selected_group if user else None)
     if not group_name:
         await message.answer("Сначала выберите группу через /start.")
         return
 
-    week_num = resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await ScheduleRepository(session).get_week_schedule(
         subgroup=user.selected_subgroup if user and user.selected_group == group_name else 0,
         group_name=group_name,
@@ -195,6 +211,9 @@ async def cmd_help(message: Message) -> None:
         "/tomorrow — расписание на завтра\n"
         "/admin — панель администратора\n"
         "/week — расписание на текущую неделю\n"
+        "/teacher_mode Фамилия — режим преподавателя, /teacher_mode off — студент\n"
+        "/group_note предмет | текст — общая заметка старосты, без текста — удалить\n"
+        "/announce текст — объявление старосты группе\n"
         "/teacher Красюк — расписание преподавателя на текущую неделю\n"
         "/settings — подгруппа, уведомления и вид расписания\n"
         "/bind группа — привязать группу к чату\n"
@@ -249,7 +268,8 @@ async def cmd_settings(message: Message, session: AsyncSession, settings: Settin
         photo=FSInputFile(path=settings.picture_path(1)),
         caption="⚙️ Настройки расписания",
         reply_markup=settings_keyboard(
-            user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode
+            user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode,
+            teacher_name=user.teacher_name,
         ),
     )
 
@@ -298,7 +318,55 @@ async def cmd_binding(message: Message, command: CommandObject, session: AsyncSe
     await message.answer(f"Чат привязан к группе <b>{escape(group)}</b>.")
 
 
-@router.message(Command("note"))
+@router.message(Command("teacher_mode"))
+async def cmd_teacher_mode(message: Message, command: CommandObject, session: AsyncSession) -> None:
+    if not message.from_user:
+        return
+    query = (command.args or "").strip()
+    if not query or len(query) > 128:
+        await message.answer("Введите /teacher_mode Фамилия или /teacher_mode off.")
+        return
+    repo = UserRepository(session)
+    user = await repo.upsert(
+        user_id=message.from_user.id,
+        username=message.from_user.username,
+        first_name=message.from_user.first_name,
+        chat_id=message.chat.id,
+    )
+    name = None if query.casefold() == "off" else query
+    await repo.set_teacher_mode(user.id, name)
+    label = f"Преподаватель ({escape(name)})" if name else "Студент"
+    await message.answer(f"Режим: {label}", reply_markup=utility_keyboard())
+
+
+@router.message(Command("announce"))
+async def cmd_announce(
+    message: Message, command: CommandObject, session: AsyncSession, bot: Bot
+) -> None:
+    if not message.from_user:
+        return
+    repo = UserRepository(session)
+    user = await repo.get(message.from_user.id)
+    if not user or not user.head_group:
+        await message.answer("Только для старост.")
+        return
+    body = (command.args or "").strip()
+    if not body or len(body) > 4000:
+        await message.answer("Введите /announce текст (до 4000 символов).")
+        return
+    group = user.head_group
+    text = f"📢 <b>Объявление старосты ({escape(group)}):</b>\n{escape(body)}"
+    sent = 0
+    for member in await repo.list_group_members(group):
+        try:
+            await bot.send_message(member.id, text, parse_mode="HTML")
+        except Exception:
+            continue
+        sent += 1
+    await message.answer(f"Отправлено: {sent}.")
+
+
+@router.message(Command("note", "group_note"))
 async def cmd_note(message: Message, command: CommandObject, session: AsyncSession) -> None:
     if message.chat.type != "private" or not message.from_user:
         await message.answer(
@@ -307,20 +375,28 @@ async def cmd_note(message: Message, command: CommandObject, session: AsyncSessi
         )
         return
     user = await UserRepository(session).get(message.from_user.id)
-    if not user or not user.selected_group:
+    shared = command.command == "group_note"
+    if shared and (not user or not user.head_group):
+        await message.answer("Только для старост.")
+        return
+    group = (user.head_group if shared else user.selected_group) if user else None
+    if not user or not group:
         await message.answer(
             "Сначала выберите группу через /start.",
             reply_markup=utility_keyboard(),
         )
         return
-    group = user.selected_group
     repo = NoteRepository(session)
     args = (command.args or "").strip()
     if not args:
-        notes = await repo.list_notes_for_group(user.id, group)
+        notes = (
+            await repo.list_shared_notes(group)
+            if shared
+            else await repo.list_notes_for_group(user.id, group)
+        )
         if not notes:
             await message.answer(
-                "Заметок нет. Добавьте заметку командой /note предмет | текст.",
+                f"Заметок нет. Введите /{command.command} предмет | текст.",
                 reply_markup=utility_keyboard(),
             )
             return
@@ -337,15 +413,15 @@ async def cmd_note(message: Message, command: CommandObject, session: AsyncSessi
     subject, body = subject.strip(), body.strip()
     if not separator or not subject or len(subject) > 256:
         await message.answer(
-            "Формат: /note предмет | текст. Предмет — до 256 символов.",
+            f"Формат: /{command.command} предмет | текст. Предмет — до 256 символов.",
             reply_markup=utility_keyboard(),
         )
         return
     if body:
-        await repo.upsert_note(user.id, group, subject, body)
+        await repo.upsert_note(user.id, group, subject, body, is_shared=shared)
         await message.answer("Заметка сохранена.", reply_markup=utility_keyboard())
     else:
-        removed = await repo.delete_note(user.id, group, subject)
+        removed = await repo.delete_note(user.id, group, subject, is_shared=shared)
         await message.answer(
             "Заметка удалена." if removed else "Заметка не найдена.",
             reply_markup=utility_keyboard(),

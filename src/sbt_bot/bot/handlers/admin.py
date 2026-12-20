@@ -7,7 +7,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sbt_bot.config import Settings
-from sbt_bot.db.repositories import UserRepository
+from sbt_bot.db.repositories import ScheduleRepository, UserRepository
 from sbt_bot.parser.service import ScheduleSyncService
 
 router = Router(name="admin")
@@ -40,6 +40,8 @@ async def _panel(session: AsyncSession) -> str:
         *(reports or ["Нет сообщений"]),
         "\n/ban ID — заблокировать",
         "/unban ID — разблокировать",
+        "/set_head ID группа — назначить старосту",
+        "/unset_head ID — снять старосту",
     ])
 
 
@@ -83,3 +85,24 @@ async def cmd_ban(message: Message, command: CommandObject, session: AsyncSessio
         return
     status = "заблокирован" if banned else "разблокирован"
     await message.answer(f"Пользователь {arg} {status}.")
+
+
+@router.message(Command("set_head", "unset_head"))
+async def cmd_head(message: Message, command: CommandObject, session: AsyncSession) -> None:
+    args = (command.args or "").strip().split(maxsplit=1)
+    assign = command.command == "set_head"
+    if len(args) != (2 if assign else 1) or not args[0].isdecimal() or len(args[0]) > 18:
+        await message.answer("Формат: /set_head ID группа или /unset_head ID")
+        return
+    group = None
+    if assign:
+        matches = await ScheduleRepository(session).search_groups(args[1])
+        group = next((g for g in matches if g.casefold() == args[1].casefold()), None)
+        if not group:
+            await message.answer("Группа не найдена.")
+            return
+    if not await UserRepository(session).set_head_group(int(args[0]), group):
+        await message.answer("Пользователь не найден.")
+        return
+    text = f"Назначен староста группы {escape(group)}." if group else "Староста снят."
+    await message.answer(text)

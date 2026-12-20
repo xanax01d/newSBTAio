@@ -46,6 +46,11 @@ class User(Base):
     selected_subgroup: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    role: Mapped[str] = mapped_column(
+        String(16), default="student", server_default="student", nullable=False
+    )
+    teacher_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    head_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
     selected_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
     favorite_groups: Mapped[str] = mapped_column(
         String(256), default="", server_default="", nullable=False
@@ -140,13 +145,18 @@ class ChatBinding(Base):
 class LessonNote(Base):
     __tablename__ = "lesson_notes"
     __table_args__ = (
-        UniqueConstraint("user_id", "group_name", "subject", name="uq_user_subject_note"),
+        UniqueConstraint(
+            "user_id", "group_name", "subject", "is_shared", name="uq_user_subject_note"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     group_name: Mapped[str] = mapped_column(String(32))
     subject: Mapped[str] = mapped_column(String(256))
+    is_shared: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     note_text: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
