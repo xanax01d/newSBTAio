@@ -1,10 +1,19 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sbt_bot.db.models import Report, ScheduleEntry, StudyGroup, User
+from sbt_bot.db.models import (
+    ChatBinding,
+    LessonNote,
+    Report,
+    ScheduleEntry,
+    SessionEntry,
+    StudyGroup,
+    User,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,10 +31,31 @@ class ParsedLessonDTO:
     subject: str
     auditorium: str | None = None
     teacher: str | None = None
+    lesson_type: str | None = None
 
 
 class UserRepository:
     """Async data-access methods for Telegram users."""
+
+    async def list_favorites(self, user_id: int) -> list[str]:
+        user = await self.get(user_id)
+        return user.favorite_groups.split(",") if user and user.favorite_groups else []
+
+    async def toggle_favorite(self, user_id: int, group_name: str) -> tuple[bool, list[str]]:
+        user = await self.get(user_id)
+        if user is None:
+            return False, []
+        favorites = await self.list_favorites(user_id)
+        added = group_name not in favorites
+        if not added:
+            favorites.remove(group_name)
+        elif len(favorites) >= 3 or not group_name or "," in group_name:
+            return False, favorites
+        else:
+            favorites.append(group_name)
+        user.favorite_groups = ",".join(favorites)
+        await self.session.commit()
+        return added, favorites
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -74,6 +104,89 @@ class UserRepository:
         if user is not None:
             user.selected_group = group_name
             await self.session.commit()
+
+    async def select_active_group(self, user_id: int, name: str) -> bool:
+        user = await self.get(user_id)
+        group = await self.session.scalar(select(StudyGroup).filter_by(name=name, is_active=True))
+        if not user or not group:
+            return False
+        user.selected_group = group.name
+        user.selected_stage = group.stage
+        user.selected_course = group.course
+        await self.session.commit()
+        return True
+
+    async def set_subgroup(self, user_id: int, subgroup: int) -> None:
+        if subgroup not in (0, 1, 2):
+            raise ValueError("Invalid subgroup")
+        user = await self.get(user_id)
+        if user is not None:
+            user.selected_subgroup = subgroup
+            await self.session.commit()
+
+    async def _require_user(self, user_id: int) -> User:
+        user = await self.get(user_id)
+        if user is None:
+            raise ValueError("Unknown user")
+        return user
+
+    async def toggle_notify_changes(self, user_id: int) -> bool:
+        user = await self._require_user(user_id)
+        user.notify_changes = enabled = not user.notify_changes
+        await self.session.commit()
+        return enabled
+
+    async def toggle_compact_mode(self, user_id: int) -> bool:
+        user = await self._require_user(user_id)
+        user.compact_mode = enabled = not user.compact_mode
+        await self.session.commit()
+        return enabled
+
+    async def cycle_digest_mode(self, user_id: int) -> str:
+        user = await self._require_user(user_id)
+        modes = ("off", "morning", "evening", "both")
+        user.digest_mode = mode = modes[(modes.index(user.digest_mode) + 1) % len(modes)]
+        await self.session.commit()
+        return mode
+
+    async def list_change_subscribers(self, group_names: Sequence[str]) -> list[User]:
+        stmt = select(User).where(
+            User.is_banned.is_(False),
+            User.notify_changes.is_(True),
+            User.selected_group.in_(group_names),
+        )
+        return list(await self.session.scalars(stmt))
+
+    async def list_digest_subscribers(self, modes: Sequence[str]) -> list[User]:
+        stmt = select(User).where(
+            User.is_banned.is_(False),
+            User.selected_group.is_not(None),
+            User.digest_mode.in_(modes),
+        )
+        return list(await self.session.scalars(stmt))
+
+    async def get_admin_stats(self) -> dict[str, object]:
+        groups, entries = await ScheduleRepository(self.session).count_schedule_stats()
+        users = select(func.count(), func.count().filter(User.is_banned.is_(True))).select_from(
+            User
+        )
+        total, banned = (await self.session.execute(users)).one()
+        popular = (
+            select(User.selected_group, func.count())
+            .where(User.selected_group.is_not(None), User.selected_group != "")
+            .group_by(User.selected_group)
+            .order_by(func.count().desc(), User.selected_group)
+            .limit(5)
+        )
+        reports = select(Report).order_by(Report.created_at.desc(), Report.id.desc()).limit(5)
+        return {
+            "total_users": total,
+            "banned_users": banned,
+            "active_groups": groups,
+            "total_entries": entries,
+            "top_groups": [(name, count) for name, count in await self.session.execute(popular)],
+            "recent_reports": list(await self.session.scalars(reports)),
+        }
 
     async def is_banned(self, user_id: int) -> bool:
         stmt = select(User.is_banned).where(User.id == user_id)
@@ -128,12 +241,41 @@ class ScheduleRepository:
         rows = await self.session.scalars(stmt)
         return list(rows)
 
+    async def search_groups(self, query: str, limit: int = 10) -> list[str]:
+        stmt = (
+            select(StudyGroup.name)
+            .where(
+                StudyGroup.is_active.is_(True),
+                StudyGroup.name.icontains(query.strip().upper(), autoescape=True),
+            )
+            .order_by(StudyGroup.name)
+            .limit(limit)
+        )
+        return list(await self.session.scalars(stmt))
+
+    async def get_entries_snapshot(
+        self, group_names: Sequence[str]
+    ) -> dict[str, set[tuple[int, int, int, int, str, str, str | None, str | None, str | None]]]:
+        stmt = (
+            select(StudyGroup.name, ScheduleEntry)
+            .join(ScheduleEntry)
+            .where(StudyGroup.name.in_(group_names))
+        )
+        snapshot = {name: set() for name in group_names}
+        for name, entry in await self.session.execute(stmt):
+            snapshot[name].add((
+                entry.week_number, entry.day_of_week, entry.lesson_number, entry.subgroup,
+                entry.time_range, entry.subject, entry.auditorium, entry.teacher, entry.lesson_type,
+            ))
+        return snapshot
+
     async def get_day_schedule(
         self,
         *,
         group_name: str,
         week_number: int,
         day_of_week: int,
+        subgroup: int = 0,
     ) -> Sequence[ScheduleEntry]:
         stmt = (
             select(ScheduleEntry)
@@ -145,6 +287,8 @@ class ScheduleRepository:
             )
             .order_by(ScheduleEntry.lesson_number, ScheduleEntry.subgroup)
         )
+        if subgroup in (1, 2):
+            stmt = stmt.where(ScheduleEntry.subgroup.in_([0, subgroup]))
         rows = await self.session.scalars(stmt)
         return list(rows)
 
@@ -153,6 +297,7 @@ class ScheduleRepository:
         *,
         group_name: str,
         week_number: int,
+        subgroup: int = 0,
     ) -> Sequence[ScheduleEntry]:
         stmt = (
             select(ScheduleEntry)
@@ -167,8 +312,33 @@ class ScheduleRepository:
                 ScheduleEntry.subgroup,
             )
         )
+        if subgroup in (1, 2):
+            stmt = stmt.where(ScheduleEntry.subgroup.in_([0, subgroup]))
         rows = await self.session.scalars(stmt)
         return list(rows)
+
+    async def find_teacher_schedule(
+        self, query: str, *, week_number: int
+    ) -> list[tuple[ScheduleEntry, str]]:
+        stmt = (
+            select(ScheduleEntry, StudyGroup.name)
+            .join(StudyGroup)
+            .where(
+                ScheduleEntry.week_number == week_number,
+                ScheduleEntry.teacher.ilike(f"%{query.strip()}%"),
+            )
+            .order_by(ScheduleEntry.day_of_week, ScheduleEntry.lesson_number, StudyGroup.name)
+        )
+        return [(entry, name) for entry, name in await self.session.execute(stmt)]
+
+    async def count_schedule_stats(self) -> tuple[int, int]:
+        groups = select(func.count()).select_from(StudyGroup).where(StudyGroup.is_active.is_(True))
+        entries = select(func.count()).select_from(ScheduleEntry)
+        result = await self.session.execute(
+            select(groups.scalar_subquery(), entries.scalar_subquery())
+        )
+        group_count, entry_count = result.one()
+        return group_count, entry_count
 
     async def replace_schedule_entries(
         self,
@@ -229,6 +399,7 @@ class ScheduleRepository:
                 subgroup=item.subgroup,
                 time_range=item.time_range,
                 subject=item.subject,
+                lesson_type=item.lesson_type,
                 auditorium=item.auditorium,
                 teacher=item.teacher,
             )
@@ -261,3 +432,93 @@ class ReportRepository:
         self.session.add(report)
         await self.session.commit()
         return report
+
+
+class ChatBindingRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def bind_chat(self, chat_id: int, group_name: str) -> None:
+        await self.session.merge(ChatBinding(chat_id=chat_id, group_name=group_name))
+        await self.session.commit()
+
+    async def get_chat_group(self, chat_id: int) -> str | None:
+        binding = await self.session.get(ChatBinding, chat_id)
+        return binding.group_name if binding else None
+
+    async def unbind_chat(self, chat_id: int) -> bool:
+        binding = await self.session.get(ChatBinding, chat_id)
+        if binding is None:
+            return False
+        await self.session.delete(binding)
+        await self.session.commit()
+        return True
+
+
+class NoteRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def _find(self, user_id: int, group_name: str, subject: str) -> LessonNote | None:
+        return await self.session.scalar(
+            select(LessonNote).filter_by(user_id=user_id, group_name=group_name, subject=subject)
+        )
+
+    async def upsert_note(
+        self, user_id: int, group_name: str, subject: str, note_text: str
+    ) -> None:
+        note = await self._find(user_id, group_name, subject)
+        if note is None:
+            note = LessonNote(user_id=user_id, group_name=group_name, subject=subject)
+            self.session.add(note)
+        note.note_text = note_text
+        await self.session.commit()
+
+    async def delete_note(self, user_id: int, group_name: str, subject: str) -> bool:
+        note = await self._find(user_id, group_name, subject)
+        if note is None:
+            return False
+        await self.session.delete(note)
+        await self.session.commit()
+        return True
+
+    async def list_notes_for_group(self, user_id: int, group_name: str) -> dict[str, str]:
+        rows = await self.session.execute(
+            select(LessonNote.subject, LessonNote.note_text)
+            .filter_by(user_id=user_id, group_name=group_name)
+            .order_by(LessonNote.subject)
+        )
+        return dict(rows.all())
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedSessionDTO:
+    group_name: str
+    kind: str
+    event_date: str
+    event_time: str
+    subject: str
+    teacher: str | None = None
+    auditorium: str | None = None
+
+
+class SessionRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def replace_session_entries(self, entries: Sequence[ParsedSessionDTO]) -> int:
+        await self.session.execute(delete(SessionEntry))
+        self.session.add_all(SessionEntry(**asdict(entry)) for entry in entries)
+        await self.session.commit()
+        return len(entries)
+
+    async def get_group_session(self, group_name: str) -> list[SessionEntry]:
+        group = group_name.strip().upper().replace("-", "").replace(" ", "")
+        query = select(SessionEntry).where(
+            SessionEntry.group_name.in_([group, f"{group[:-3]}-{group[-3:]}"])
+        )
+        rows = await self.session.scalars(query)
+        return sorted(
+            rows,
+            key=lambda row: (datetime.strptime(row.event_date, "%d.%m.%Y"), row.event_time),
+        )

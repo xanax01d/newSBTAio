@@ -31,9 +31,25 @@ class User(Base):
     chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     is_banned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    notify_changes: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    digest_mode: Mapped[str] = mapped_column(
+        String(16), default="off", server_default="off", nullable=False
+    )
+    compact_mode: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+
     selected_stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
     selected_course: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected_subgroup: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     selected_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    favorite_groups: Mapped[str] = mapped_column(
+        String(256), default="", server_default="", nullable=False
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
@@ -77,6 +93,7 @@ class ScheduleEntry(Base):
 
     time_range: Mapped[str] = mapped_column(String(32), nullable=False)
     subject: Mapped[str] = mapped_column(Text, nullable=False)
+    lesson_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     auditorium: Mapped[str | None] = mapped_column(String(64), nullable=True)
     teacher: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
@@ -108,3 +125,42 @@ class Report(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
+
+
+class ChatBinding(Base):
+    __tablename__ = "chat_bindings"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    group_name: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class LessonNote(Base):
+    __tablename__ = "lesson_notes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "group_name", "subject", name="uq_user_subject_note"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    group_name: Mapped[str] = mapped_column(String(32))
+    subject: Mapped[str] = mapped_column(String(256))
+    note_text: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class SessionEntry(Base):
+    __tablename__ = "session_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_name: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    event_date: Mapped[str] = mapped_column(String(32))
+    event_time: Mapped[str] = mapped_column(String(16))
+    subject: Mapped[str] = mapped_column(Text)
+    teacher: Mapped[str | None] = mapped_column(String(128))
+    auditorium: Mapped[str | None] = mapped_column(String(64))
