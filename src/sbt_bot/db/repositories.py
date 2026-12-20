@@ -63,6 +63,25 @@ class UserRepository:
     async def get(self, user_id: int) -> User | None:
         return await self.session.get(User, user_id)
 
+    async def set_teacher_mode(self, user_id: int, teacher_name: str | None) -> None:
+        user = await self.get(user_id)
+        if user:
+            user.teacher_name = (teacher_name or "").strip() or None
+            user.role = "teacher" if user.teacher_name else "student"
+            await self.session.commit()
+
+    async def set_head_group(self, user_id: int, group_name: str | None) -> bool:
+        user = await self.get(user_id)
+        if not user:
+            return False
+        user.head_group = group_name
+        await self.session.commit()
+        return True
+
+    async def list_group_members(self, group_name: str) -> list[User]:
+        stmt = select(User).filter_by(selected_group=group_name, role="student", is_banned=False)
+        return list(await self.session.scalars(stmt))
+
     async def upsert(
         self,
         *,
@@ -160,7 +179,8 @@ class UserRepository:
     async def list_digest_subscribers(self, modes: Sequence[str]) -> list[User]:
         stmt = select(User).where(
             User.is_banned.is_(False),
-            User.selected_group.is_not(None),
+            User.selected_group.is_not(None)
+            | ((User.role == "teacher") & User.teacher_name.is_not(None)),
             User.digest_mode.in_(modes),
         )
         return list(await self.session.scalars(stmt))
@@ -317,18 +337,27 @@ class ScheduleRepository:
         rows = await self.session.scalars(stmt)
         return list(rows)
 
+    async def find_teacher_day_schedule(
+        self, query: str, *, week_number: int, day_of_week: int
+    ) -> list[tuple[ScheduleEntry, str]]:
+        return await self.find_teacher_schedule(
+            query, week_number=week_number, day_of_week=day_of_week
+        )
+
     async def find_teacher_schedule(
-        self, query: str, *, week_number: int
+        self, query: str, *, week_number: int, day_of_week: int | None = None
     ) -> list[tuple[ScheduleEntry, str]]:
         stmt = (
             select(ScheduleEntry, StudyGroup.name)
             .join(StudyGroup)
             .where(
                 ScheduleEntry.week_number == week_number,
-                ScheduleEntry.teacher.ilike(f"%{query.strip()}%"),
+                ScheduleEntry.teacher.icontains(query.strip(), autoescape=True),
             )
             .order_by(ScheduleEntry.day_of_week, ScheduleEntry.lesson_number, StudyGroup.name)
         )
+        if day_of_week is not None:
+            stmt = stmt.where(ScheduleEntry.day_of_week == day_of_week)
         return [(entry, name) for entry, name in await self.session.execute(stmt)]
 
     async def count_schedule_stats(self) -> tuple[int, int]:
@@ -459,36 +488,58 @@ class NoteRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def _find(self, user_id: int, group_name: str, subject: str) -> LessonNote | None:
-        return await self.session.scalar(
-            select(LessonNote).filter_by(user_id=user_id, group_name=group_name, subject=subject)
+    async def _find(
+        self, user_id: int, group_name: str, subject: str, is_shared: bool
+    ) -> LessonNote | None:
+        stmt = select(LessonNote).filter_by(
+            group_name=group_name, subject=subject, is_shared=is_shared
         )
+        if not is_shared:
+            stmt = stmt.filter_by(user_id=user_id)
+        return await self.session.scalar(stmt)
 
     async def upsert_note(
-        self, user_id: int, group_name: str, subject: str, note_text: str
+        self, user_id: int, group_name: str, subject: str, note_text: str,
+        is_shared: bool = False,
     ) -> None:
-        note = await self._find(user_id, group_name, subject)
+        note = await self._find(user_id, group_name, subject, is_shared)
         if note is None:
-            note = LessonNote(user_id=user_id, group_name=group_name, subject=subject)
+            note = LessonNote(
+                user_id=user_id, group_name=group_name, subject=subject, is_shared=is_shared
+            )
             self.session.add(note)
         note.note_text = note_text
         await self.session.commit()
 
-    async def delete_note(self, user_id: int, group_name: str, subject: str) -> bool:
-        note = await self._find(user_id, group_name, subject)
+    async def delete_note(
+        self, user_id: int, group_name: str, subject: str, is_shared: bool = False
+    ) -> bool:
+        note = await self._find(user_id, group_name, subject, is_shared)
         if note is None:
             return False
         await self.session.delete(note)
         await self.session.commit()
         return True
 
-    async def list_notes_for_group(self, user_id: int, group_name: str) -> dict[str, str]:
-        rows = await self.session.execute(
+    async def list_shared_notes(self, group_name: str) -> dict[str, str]:
+        stmt = (
             select(LessonNote.subject, LessonNote.note_text)
-            .filter_by(user_id=user_id, group_name=group_name)
+            .filter_by(group_name=group_name, is_shared=True)
             .order_by(LessonNote.subject)
         )
-        return dict(rows.all())
+        return dict((await self.session.execute(stmt)).all())
+
+    async def list_notes_for_group(self, user_id: int, group_name: str) -> dict[str, str]:
+        shared = await self.list_shared_notes(group_name)
+        notes = {key: f"📌 Староста: {body}" for key, body in shared.items()}
+        stmt = (
+            select(LessonNote.subject, LessonNote.note_text)
+            .filter_by(user_id=user_id, group_name=group_name, is_shared=False)
+            .order_by(LessonNote.subject)
+        )
+        for subject, body in await self.session.execute(stmt):
+            notes[subject] = f"{notes[subject]}\n{body}" if subject in notes else body
+        return notes
 
 
 @dataclass(frozen=True, slots=True)

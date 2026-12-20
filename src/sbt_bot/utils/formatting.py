@@ -143,6 +143,36 @@ def format_week_schedule(
     return "\n\n".join(day_blocks)
 
 
+def format_teacher_day_schedule(
+    rows: Sequence[tuple[ScheduleEntry, str]],
+    *,
+    query: str,
+    day_of_week: int,
+    week_number: int,
+    date_label: str | None = None,
+    note: str | None = None,
+) -> str:
+    date = f" · {escape(date_label)}" if date_label else ""
+    lines = [
+        f"<b>Преподаватель: {escape(query)} · неделя {week_number}</b>",
+        f"<b>{DAYS_OF_WEEK[day_of_week]}{date}</b>",
+    ]
+    if note:
+        lines.append(f"<i>{escape(note)}</i>")
+    lines.extend(_teacher_lesson(entry, group) for entry, group in rows)
+    if not rows:
+        lines.append("Занятий не найдено.")
+    return "\n".join(lines)
+
+
+def _teacher_lesson(entry: ScheduleEntry, group: str) -> str:
+    subgroup = f" ({entry.subgroup} п/г)" if entry.subgroup else ""
+    return (
+        f"{entry.lesson_number} пара ({escape(entry.time_range)}) · "
+        f"{escape(group)}{subgroup} · {_format_subject(entry)}{_format_extra(entry)}"
+    )
+
+
 def format_teacher_schedule(
     rows: Sequence[tuple[ScheduleEntry, str]], *, query: str, week_number: int
 ) -> str:
@@ -154,11 +184,7 @@ def format_teacher_schedule(
         if day != entry.day_of_week:
             day = entry.day_of_week
             lines.append(f"\n<b>{DAYS_OF_WEEK[day]}</b>")
-        subgroup = f" ({entry.subgroup} п/г)" if entry.subgroup else ""
-        lines.append(
-            f"{entry.lesson_number} пара ({escape(entry.time_range)}) · "
-            f"{escape(group)}{subgroup} · {_format_subject(entry)}{_format_extra(entry)}"
-        )
+        lines.append(_teacher_lesson(entry, group))
     return "\n".join(lines)
 
 

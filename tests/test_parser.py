@@ -153,6 +153,10 @@ async def test_repositories_roundtrip() -> None:
         assert [entry.subgroup for entry in week] == [0, 1]
         rows = await sched_repo.find_teacher_schedule(" Красюк ", week_number=1)
         assert rows == [(day[1], "СИ-391")]
+        find_day = sched_repo.find_teacher_day_schedule
+        assert await find_day(" Красюк ", week_number=1, day_of_week=0) == rows
+        assert await find_day("Красюк", week_number=1, day_of_week=1) == []
+        assert await find_day("Красюк", week_number=2, day_of_week=0) == []
         assert await sched_repo.find_teacher_schedule("Красюк", week_number=2) == []
 
     await engine.dispose()
@@ -498,6 +502,12 @@ async def test_phase6_repositories() -> None:
         assert await notes.list_notes_for_group(1, "А") == {"Физика": "2"}
         assert await notes.list_notes_for_group(2, "А") == {}
         assert await notes.list_notes_for_group(1, "Б") == {}
+        await notes.upsert_note(1, "А", "Физика", "ДЗ", is_shared=True)
+        assert await notes.list_notes_for_group(1, "А") == {"Физика": "📌 Староста: ДЗ\n2"}
+        assert await notes.list_notes_for_group(2, "А") == {"Физика": "📌 Староста: ДЗ"}
+        assert await notes.list_notes_for_group(2, "Б") == {}
+        assert await notes.delete_note(1, "А", "Физика", is_shared=True)
+        assert await notes.list_notes_for_group(1, "А") == {"Физика": "2"}
         assert await notes.delete_note(1, "А", "Физика")
         assert not await notes.delete_note(1, "А", "Физика")
     await engine.dispose()
@@ -569,3 +579,30 @@ async def test_session_sync_without_lessons_preserves_last_success() -> None:
                 assert [row.subject for row in rows] == ["Философия"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_user_roles() -> None:
+    engine, factory = create_engine_and_sessionmaker("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with factory() as session:
+        users = UserRepository(session)
+        user = User(id=1, digest_mode="morning")
+        student = User(id=2, selected_group="А")
+        session.add_all([user, student, User(id=3, selected_group="А", is_banned=True)])
+        await session.commit()
+        assert user.role == "student"
+        assert not await users.set_head_group(4, "А")
+        assert await users.set_head_group(1, "А")
+        await users.set_teacher_mode(1, " Иванов ")
+        assert (user.role, user.teacher_name, user.head_group) == ("teacher", "Иванов", "А")
+        assert await users.list_digest_subscribers(["morning"]) == [user]
+        user.selected_group = "А"
+        await session.commit()
+        assert await users.list_group_members("А") == [student]
+        await users.set_teacher_mode(1, None)
+        assert user.role == "student" and user.teacher_name is None
+        assert await users.set_head_group(1, None)
+        assert user.head_group is None
+    await engine.dispose()

@@ -13,11 +13,12 @@ def stage_keyboard(
     stages: Sequence[str],
     *,
     saved_group: str | None = None,
+    teacher_mode: bool = False,
     favorites: Sequence[str] = (),
 ) -> InlineKeyboardMarkup:
     """Build level 0 keyboard (education stage + quick actions if group is saved)."""
     builder = InlineKeyboardBuilder()
-    if saved_group:
+    if saved_group or teacher_mode:
         builder.button(text="📅 Сегодня", callback_data=QuickCB(action="today"))
         builder.button(text="➡️ Завтра", callback_data=QuickCB(action="tomorrow"))
         builder.button(text="📆 Неделя", callback_data=QuickCB(action="week"))
@@ -39,7 +40,7 @@ def stage_keyboard(
             text=stage,
             callback_data=MenuCB(level=1, stage=stage),
         )
-    if saved_group:
+    if saved_group or teacher_mode:
         builder.adjust(3, 1, 2)
     else:
         builder.adjust(2, 2)
@@ -197,6 +198,7 @@ def settings_keyboard(
     notify_changes: bool = False,
     digest_mode: str = "off",
     compact_mode: bool = False,
+    teacher_name: str | None = None,
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for number, label in enumerate(("Обе", "1 п/г", "2 п/г")):
@@ -206,6 +208,10 @@ def settings_keyboard(
         )
     modes = {"off": "выкл.", "morning": "утром", "evening": "вечером", "both": "утром и вечером"}
     for action, label in (
+        (
+            "role",
+            f"👨‍🏫 Режим: Преподаватель ({teacher_name})" if teacher_name else "🎓 Режим: Студент",
+        ),
         ("notify", f"Изменения: {'вкл.' if notify_changes else 'выкл.'}"),
         ("digest", f"Рассылка: {modes[digest_mode]}"),
         ("compact", f"Компактный вид: {'вкл.' if compact_mode else 'выкл.'}"),

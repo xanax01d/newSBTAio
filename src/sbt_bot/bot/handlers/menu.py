@@ -22,6 +22,7 @@ from sbt_bot.bot.keyboards import (
     utility_keyboard,
 )
 from sbt_bot.bot.states import MenuStates
+from sbt_bot.bot.teacher import teacher_schedule_text
 from sbt_bot.config import Settings
 from sbt_bot.db.repositories import (
     NoteRepository,
@@ -67,7 +68,9 @@ async def on_select_stage(
     stages = await sched_repo.list_stages()
 
     caption = "<b>Выберите ступень образования:</b>"
-    if user.selected_group:
+    if user.role == "teacher" and user.teacher_name:
+        caption = f"👨‍🏫 Расписание преподавателя: <b>{escape(user.teacher_name)}</b>"
+    elif user.selected_group:
         caption = (
             f"Ваша сохранённая группа: <b>{escape(user.selected_group)}</b>\n"
             "Используйте быстрые кнопки или выберите ступень образования:"
@@ -77,6 +80,7 @@ async def on_select_stage(
     markup = stage_keyboard(
         stages,
         saved_group=user.selected_group,
+        teacher_mode=user.role == "teacher",
         favorites=await user_repo.list_favorites(user.id),
     )
     if call.message.photo:
@@ -253,13 +257,20 @@ async def on_quick_day(
         return
 
     user = await UserRepository(session).get(call.from_user.id)
-    if user is None or not user.selected_group:
-        await call.answer("Сначала выберите группу.", show_alert=True)
-        return
-
     offset = 1 if callback_data.action == "tomorrow" else 0
     now = datetime.now(ZoneInfo(settings.timezone))
     day_idx, week_num, date_label, note = resolve_quick_day(now, offset, settings.timezone)
+
+    if user and user.role == "teacher" and user.teacher_name:
+        text = await teacher_schedule_text(
+            session, user.teacher_name, week_num, day_idx, date_label, note
+        )
+        await call.message.answer(text, reply_markup=utility_keyboard())
+        await call.answer()
+        return
+    if user is None or not user.selected_group:
+        await call.answer("Сначала выберите группу.", show_alert=True)
+        return
 
     entries = await ScheduleRepository(session).get_day_schedule(
         subgroup=user.selected_subgroup,
@@ -325,6 +336,12 @@ async def on_show_week_schedule(
     stage = callback_data.stage
     course = callback_data.course
     user = await UserRepository(session).get(call.from_user.id)
+    week_num = callback_data.week or resolve_day_and_week(tz_name=settings.timezone)[1]
+    if callback_data.level != 7 and user and user.role == "teacher" and user.teacher_name:
+        text = await teacher_schedule_text(session, user.teacher_name, week_num)
+        await message.answer(text, reply_markup=utility_keyboard())
+        await call.answer()
+        return
     if not group_name:
         if user is None or not user.selected_group:
             await call.answer("Сначала выберите группу.", show_alert=True)
@@ -333,7 +350,6 @@ async def on_show_week_schedule(
         stage = user.selected_stage or "ВО"
         course = user.selected_course or 1
 
-    week_num = callback_data.week or resolve_day_and_week(tz_name=settings.timezone)[1]
     entries = await ScheduleRepository(session).get_week_schedule(
         subgroup=user.selected_subgroup if user else 0,
         group_name=group_name,
@@ -396,13 +412,19 @@ async def on_settings(
         await repo.set_subgroup(user.id, callback_data.subgroup)
     elif callback_data.action == "notify":
         await repo.toggle_notify_changes(user.id)
+    elif callback_data.action == "role":
+        if user.role != "teacher":
+            await call.answer("Введите /teacher_mode Фамилия", show_alert=True)
+            return
+        await repo.set_teacher_mode(user.id, None)
     elif callback_data.action == "digest":
         await repo.cycle_digest_mode(user.id)
     elif callback_data.action == "compact":
         await repo.toggle_compact_mode(user.id)
 
     markup = settings_keyboard(
-        user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode
+        user.selected_subgroup, user.notify_changes, user.digest_mode, user.compact_mode,
+        teacher_name=user.teacher_name,
     )
     if callback_data.action == "open":
         await call.message.edit_caption(caption="⚙️ Настройки расписания", reply_markup=markup)
