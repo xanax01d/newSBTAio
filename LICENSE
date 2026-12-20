@@ -1,0 +1,44 @@
+PROPRIETARY LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 Zaharia Klimkovich (xanax01d). All Rights Reserved.
+
+This repository and everything contained within it—including, without limitation,
+all source code, compiled artifacts, documentation, diagrams, visual assets,
+database schemas, migrations, configuration templates, scripts, and commit
+history (collectively, the "Work")—is strictly proprietary.
+
+NO LICENSE, RIGHT, OR PERMISSION OF ANY KIND IS GRANTED.
+Public visibility of this repository does NOT grant any right, license, or
+implied permission to access, use, or interact with the Work in any manner.
+
+Unless expressly authorized in advance in a written document physically or
+cryptographically signed by the Copyright Holder, ALL ACTIONS ARE STRICTLY
+PROHIBITED, including without limitation:
+
+1. Copying, cloning, forking, downloading, mirroring, archiving, caching,
+   scraping, indexing, reproducing, or redistributing the Work or any part
+   thereof, in whole or in part, in any form or medium.
+2. Reading, executing, running, compiling, deploying, hosting, or integrating
+   the Work or any portion of it in any environment (production, staging,
+   local, personal, or test).
+3. Modifying, adapting, translating, refactoring, reverse-engineering,
+   decompiling, disassembling, or creating any derivative works.
+4. Using, referencing, citing, quoting, or demonstrating the Work (or any code
+   snippet, architecture, diagram, or image from it) for ANY purpose,
+   including without limitation:
+   - commercial, enterprise, or freelance use;
+   - personal or hobby projects;
+   - academic, educational, or scientific research;
+   - scientific papers, conference talks, reports, articles, theses,
+     coursework, diplomas, dissertations, lectures, or presentations;
+   - benchmarking, dataset construction, or training, fine-tuning, prompting,
+     evaluating, or operating any machine learning or AI system.
+5. Selling, sublicensing, renting, leasing, lending, or transferring any
+   access or copy of the Work.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES, OR OTHER LIABILITY ARISING OUT OF OR IN CONNECTION WITH THE WORK.
+
+Any violation of these terms constitutes willful copyright infringement and
+unauthorized use, and will be pursued to the maximum extent permitted by law.
